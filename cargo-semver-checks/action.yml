@@ -1,0 +1,121 @@
+name: 'Cargo SemVer Checks'
+description: 'Runs cargo-semver-checks against a git baseline or crates.io and writes a formatted report to the job summary'
+author: 'Thomas Kwashnak'
+
+inputs:
+  package:
+    description: 'Cargo package name to check (--package <name>). Leave empty to check default crate/workspace.'
+    required: false
+    default: ''
+  toolchain:
+    description: 'Rust toolchain version to use'
+    required: false
+    default: 'stable'
+  cache-key:
+    description: 'Cache key for Rust toolchain'
+    required: false
+    default: 'semver-checks'
+  setup-rust:
+    description: 'Whether to set up the Rust toolchain inside this action'
+    required: false
+    default: 'true'
+  working-directory:
+    description: 'Working directory for cargo commands'
+    required: false
+    default: '.'
+  all-features:
+    description: 'Whether to pass --all-features'
+    required: false
+    default: 'true'
+  baseline-rev:
+    description: 'Git revision to compare against (defaults to origin/<base_ref> on pull_request events; leave empty on other events to use crates.io)'
+    required: false
+    default: ''
+  fetch-base:
+    description: 'Whether to fetch origin/<base_ref> on pull_request events'
+    required: false
+    default: 'true'
+  args:
+    description: 'Additional raw arguments passed to cargo semver-checks check-release'
+    required: false
+    default: ''
+  summary:
+    description: 'Whether to write the cargo-semver-checks output to the GitHub Actions job summary'
+    required: false
+    default: 'true'
+  summary-title:
+    description: 'Heading used in the GitHub Actions job summary'
+    required: false
+    default: 'SemVer Compatibility Check'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Fetch Base Branch
+      if: inputs.fetch-base == 'true' && github.event_name == 'pull_request' && github.base_ref != ''
+      shell: bash
+      run: git fetch origin "${{ github.base_ref }}"
+
+    - name: Setup Rust
+      if: inputs.setup-rust == 'true'
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        cache-key: ${{ inputs.cache-key }}
+
+    - name: Install cargo-semver-checks
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      with:
+        tool: cargo-semver-checks
+
+    - name: Check SemVer Compatibility
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PACKAGE: ${{ inputs.package }}
+        ALL_FEATURES: ${{ inputs.all-features }}
+        BASELINE_REV: ${{ inputs.baseline-rev }}
+        BASE_REF: ${{ github.base_ref }}
+        EVENT_NAME: ${{ github.event_name }}
+        EXTRA_ARGS: ${{ inputs.args }}
+        WRITE_SUMMARY: ${{ inputs.summary }}
+        SUMMARY_TITLE: ${{ inputs.summary-title }}
+      run: |
+        set +e
+        CMD=("cargo" "semver-checks" "check-release")
+
+        if [ -n "$PACKAGE" ]; then
+          CMD+=("--package" "$PACKAGE")
+        fi
+
+        if [ "$ALL_FEATURES" = "true" ]; then
+          CMD+=("--all-features")
+        fi
+
+        if [ -n "$BASELINE_REV" ]; then
+          CMD+=("--baseline-rev" "$BASELINE_REV")
+        elif [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+          CMD+=("--baseline-rev" "origin/$BASE_REF")
+        fi
+
+        if [ -n "$EXTRA_ARGS" ]; then
+          read -ra EXTRA <<< "$EXTRA_ARGS"
+          CMD+=("${EXTRA[@]}")
+        fi
+
+        echo "Running command: ${CMD[*]}"
+        OUTPUT_FILE="${RUNNER_TEMP:-/tmp}/semver-output.txt"
+        "${CMD[@]}" 2>&1 | tee "$OUTPUT_FILE"
+        STATUS=${PIPESTATUS[0]}
+
+        if [ "$WRITE_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          {
+            echo "## $SUMMARY_TITLE"
+            echo ""
+            echo '```text'
+            cat "$OUTPUT_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        exit "$STATUS"

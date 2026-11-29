@@ -11,6 +11,10 @@ inputs:
     description: 'Rust toolchain version to use'
     required: false
     default: 'stable'
+  cache-key:
+    description: 'Cache key for Rust toolchain'
+    required: false
+    default: 'docs'
   working-directory:
     description: 'Working directory for cargo commands'
     required: false
@@ -19,6 +23,14 @@ inputs:
     description: 'Arguments passed to cargo doc'
     required: false
     default: '--no-deps --all-features --workspace'
+  rustdocflags:
+    description: 'Extra RUSTDOCFLAGS passed to cargo doc'
+    required: false
+    default: ''
+  deny-warnings:
+    description: 'Whether to pass -D warnings via RUSTDOCFLAGS'
+    required: false
+    default: 'false'
   deploy:
     description: 'Whether to deploy to GitHub Pages'
     required: false
@@ -36,11 +48,23 @@ runs:
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         toolchain: ${{ inputs.toolchain }}
+        cache-key: ${{ inputs.cache-key }}
 
     - name: Build Rust Documentation
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: cargo doc ${{ inputs.args }}
+      env:
+        EXTRA_RUSTDOCFLAGS: ${{ inputs.rustdocflags }}
+        DENY_WARNINGS: ${{ inputs.deny-warnings }}
+      run: |
+        FLAGS="${RUSTDOCFLAGS:-}"
+        if [ "$DENY_WARNINGS" = "true" ]; then
+          FLAGS="${FLAGS:+$FLAGS }-D warnings"
+        fi
+        if [ -n "$EXTRA_RUSTDOCFLAGS" ]; then
+          FLAGS="${FLAGS:+$FLAGS }$EXTRA_RUSTDOCFLAGS"
+        fi
+        RUSTDOCFLAGS="$FLAGS" cargo doc ${{ inputs.args }}
 
     - name: Setup Documentation Redirect
       shell: bash

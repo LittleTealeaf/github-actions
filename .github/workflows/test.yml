@@ -23,6 +23,7 @@ jobs:
         uses: ./cargo-clippy
         with:
           working-directory: fixtures/sample-crate
+          fail-on-error: 'true'
           upload-sarif: 'false'
 
       - name: Verify SARIF output file
@@ -36,15 +37,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          toolchain: stable
-          components: llvm-tools
-
       - name: Run Cargo Test Coverage Action
         uses: ./cargo-test-coverage
         with:
+          setup-rust: 'true'
+          use-nextest: 'true'
           working-directory: fixtures/sample-crate
           upload-artifact: 'false'
           summary: 'true'
@@ -65,6 +62,7 @@ jobs:
         uses: ./cargo-doc-pages
         with:
           working-directory: fixtures/sample-crate
+          deny-warnings: 'true'
           deploy: 'false'
 
       - name: Verify documentation and redirect files
@@ -92,3 +90,62 @@ jobs:
           test -f fixtures/sample-python/lcov.info
           test -f fixtures/sample-python/lcov_formatted.info
 
+  test-binary-size:
+    name: Test Binary Size
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create Sample Binary
+        run: |
+          mkdir -p /tmp/sample-bin
+          dd if=/dev/zero of=/tmp/sample-bin/sample-app bs=1024 count=64 status=none
+
+      - name: Run Binary Size Action
+        id: size
+        uses: ./binary-size
+        with:
+          binary-path: /tmp/sample-bin/sample-app
+          cache-baseline: 'false'
+          comment-on-pr: 'false'
+          summary: 'true'
+
+      - name: Verify Outputs
+        run: |
+          test "${{ steps.size.outputs.bytes }}" = "65536"
+          test -n "${{ steps.size.outputs.human-size }}"
+
+  test-cargo-semver-checks:
+    name: Test Cargo SemVer Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run Cargo SemVer Checks Action
+        uses: ./cargo-semver-checks
+        with:
+          working-directory: fixtures/sample-crate
+          package: sample-crate
+          baseline-rev: HEAD
+          fetch-base: 'false'
+          summary: 'true'
+
+  test-cargo-bench:
+    name: Test Cargo Bench
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Cargo Bench Action (Smoke Test)
+        uses: ./cargo-bench
+        with:
+          working-directory: fixtures/sample-crate
+          bench: sample_bench
+          smoke-test: 'true'
+          upload-artifact: 'false'
+          summary: 'true'

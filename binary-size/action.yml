@@ -1,0 +1,221 @@
+name: 'Binary Size'
+description: 'Measures a built binary size, caches a baseline from the default branch, writes a job summary, and posts a PR size delta comment'
+author: 'Thomas Kwashnak'
+
+inputs:
+  binary-path:
+    description: 'Path to the compiled binary to measure (e.g. target/release/my-app)'
+    required: true
+  name:
+    description: 'Display name for the binary (defaults to the basename of binary-path)'
+    required: false
+    default: ''
+  target-label:
+    description: 'Optional target label shown alongside the binary name in PR comments (e.g. linux-x86_64)'
+    required: false
+    default: 'linux-x86_64'
+  cache-prefix:
+    description: 'Cache key prefix for saving/restoring baseline measurements'
+    required: false
+    default: 'binary-size-linux'
+  default-branch:
+    description: 'Branch name on which push events save a new size baseline'
+    required: false
+    default: 'main'
+  cache-baseline:
+    description: 'Whether to restore and save baseline sizes using actions/cache'
+    required: false
+    default: 'true'
+  comment-on-pr:
+    description: 'Whether to post or update a size comparison comment on pull requests (requires pull-requests: write)'
+    required: false
+    default: 'true'
+  comment-marker:
+    description: 'HTML comment marker used to identify and update the sticky PR comment'
+    required: false
+    default: '<!-- binary-size-comparison -->'
+  summary:
+    description: 'Whether to write a binary size table to the GitHub Actions job summary'
+    required: false
+    default: 'true'
+
+outputs:
+  bytes:
+    description: 'Binary size in bytes'
+    value: ${{ steps.measure.outputs.bytes }}
+  human-size:
+    description: 'Human-readable binary size (e.g. 4.12 MB)'
+    value: ${{ steps.measure.outputs.human_size }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Restore Baseline Size
+      if: inputs.cache-baseline == 'true' && github.event_name == 'pull_request'
+      id: restore_baseline
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-binary-size
+        key: ${{ inputs.cache-prefix }}-pr-${{ github.sha }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-${{ inputs.default-branch }}-
+
+    - name: Measure Binary Size
+      id: measure
+      shell: bash
+      env:
+        BINARY_PATH: ${{ inputs.binary-path }}
+        DISPLAY_NAME: ${{ inputs.name }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMIT_SHA: ${{ github.sha }}
+        WRITE_SUMMARY: ${{ inputs.summary }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import sys
+        from pathlib import Path
+
+        bin_path = Path(os.environ["BINARY_PATH"])
+        if not bin_path.is_file():
+            print(f"Error: binary not found at {bin_path}", file=sys.stderr)
+            sys.exit(1)
+
+        size_bytes = bin_path.stat().st_size
+        mb_str = f"{size_bytes / 1048576:.2f} MB"
+        display_name = os.environ.get("DISPLAY_NAME", "").strip() or bin_path.name
+
+        gh_output = os.environ.get("GITHUB_OUTPUT")
+        if gh_output:
+            with open(gh_output, "a", encoding="utf-8") as f:
+                f.write(f"bytes={size_bytes}\n")
+                f.write(f"human_size={mb_str}\n")
+                f.write(f"display_name={display_name}\n")
+
+        baseline_dir = Path(".ci-binary-size")
+        baseline_dir.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("EVENT_NAME") != "pull_request":
+            (baseline_dir / "baseline.json").write_text(
+                json.dumps({"bytes": size_bytes, "sha": os.environ.get("COMMIT_SHA", "")}),
+                encoding="utf-8",
+            )
+
+        if os.environ.get("WRITE_SUMMARY") == "true":
+            summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary_path:
+                with open(summary_path, "a", encoding="utf-8") as f:
+                    f.write("## Release Binary Size\n\n")
+                    f.write("| Binary | Size |\n")
+                    f.write("| :--- | ---: |\n")
+                    f.write(f"| `{display_name}` | **{mb_str}** ({size_bytes} bytes) |\n")
+
+        print(f"{display_name}: {mb_str} ({size_bytes} bytes)")
+        PY
+
+    - name: Save Baseline Size
+      if: inputs.cache-baseline == 'true' && github.event_name == 'push' && github.ref == format('refs/heads/{0}', inputs.default-branch)
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-binary-size
+        key: ${{ inputs.cache-prefix }}-${{ inputs.default-branch }}-${{ github.sha }}
+
+    - name: Comment Binary Size Comparison on PR
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        CURRENT_BYTES: ${{ steps.measure.outputs.bytes }}
+        DISPLAY_NAME: ${{ steps.measure.outputs.display_name }}
+        TARGET_LABEL: ${{ inputs.target-label }}
+        DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        COMMENT_MARKER: ${{ inputs.comment-marker }}
+      with:
+        script: |
+          const fs = require('fs');
+          const MARKER = process.env.COMMENT_MARKER;
+          const { owner, repo } = context.repo;
+          const issue_number = context.payload.pull_request.number;
+          const currentBytes = Number(process.env.CURRENT_BYTES);
+          const displayName = process.env.DISPLAY_NAME;
+          const targetLabel = process.env.TARGET_LABEL;
+          const defaultBranch = process.env.DEFAULT_BRANCH || 'main';
+          const label = targetLabel ? `\`${displayName}\` (${targetLabel})` : `\`${displayName}\``;
+
+          const fmtMB = (b) => `${(b / 1048576).toFixed(2)} MB`;
+          const fmtDelta = (d) => {
+            const sign = d > 0 ? '+' : d < 0 ? '-' : '';
+            const abs = Math.abs(d);
+            const kb = (abs / 1024).toFixed(1);
+            return `${sign}${kb} KB (${sign}${abs} B)`;
+          };
+
+          let baseline = null;
+          try {
+            baseline = JSON.parse(fs.readFileSync('.ci-binary-size/baseline.json', 'utf8'));
+          } catch (_) {
+            baseline = null;
+          }
+
+          let rows;
+          if (baseline && typeof baseline.bytes === 'number') {
+            const diff = currentBytes - baseline.bytes;
+            const pct = baseline.bytes > 0 ? ((diff / baseline.bytes) * 100).toFixed(2) : '0.00';
+            const icon = diff > 0 ? '🔺' : diff < 0 ? '🔽' : '➖';
+            const shortSha = (baseline.sha || '').slice(0, 7) || defaultBranch;
+            rows = [
+              `| Binary | \`${defaultBranch}\` (\`${shortSha}\`) | PR | Delta |`,
+              '| :--- | ---: | ---: | ---: |',
+              `| ${label} | ${fmtMB(baseline.bytes)} | **${fmtMB(currentBytes)}** | ${icon} ${fmtDelta(diff)} (${diff > 0 ? '+' : ''}${pct}%) |`,
+            ];
+          } else {
+            rows = [
+              '| Binary | PR Size | Baseline |',
+              '| :--- | ---: | :--- |',
+              `| ${label} | **${fmtMB(currentBytes)}** (${currentBytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`,
+            ];
+          }
+
+          const body = [
+            MARKER,
+            '### Release Binary Size Comparison',
+            '',
+            ...rows,
+          ].join('\n');
+
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+
+            const existing = comments.find(
+              (c) => typeof c.body === 'string' && c.body.includes(MARKER)
+            );
+
+            if (existing) {
+              if (existing.body !== body) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              }
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+          } catch (err) {
+            if (err && err.status === 403) {
+              core.warning(
+                'Unable to post binary size comment due to insufficient GITHUB_TOKEN permissions (e.g. fork PR).'
+              );
+            } else {
+              throw err;
+            }
+          }

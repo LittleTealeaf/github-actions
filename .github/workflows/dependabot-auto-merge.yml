@@ -1,0 +1,53 @@
+name: Dependabot Auto-Merge
+
+on:
+  pull_request_target: {}
+  workflow_call:
+    inputs:
+      merge-method:
+        description: "Merge method to pass to gh pr merge (squash, merge, or rebase)"
+        required: false
+        type: string
+        default: "squash"
+      allow-major:
+        description: "Whether to also auto-merge semver-major Dependabot updates"
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    name: Auto-Merge Dependabot Updates
+    runs-on: ubuntu-latest
+    if: github.actor == 'dependabot[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Fetch Dependabot Metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Enable Auto-Merge
+        if: >-
+          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
+          steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
+          (inputs.allow-major == true && steps.metadata.outputs.update-type == 'version-update:semver-major')
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_METHOD: ${{ inputs.merge-method || 'squash' }}
+        shell: bash
+        run: |
+          case "$MERGE_METHOD" in
+            squash|merge|rebase) ;;
+            *)
+              echo "Invalid merge-method: $MERGE_METHOD (expected squash, merge, or rebase)" >&2
+              exit 1
+              ;;
+          esac
+          gh pr merge --auto "--$MERGE_METHOD" "$PR_URL"

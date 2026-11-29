@@ -49,3 +49,33 @@ updates:
     commit-message:
       prefix: "ci(uv-test-coverage)"
     open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/binary-size"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(binary-size)"
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/cargo-semver-checks"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(cargo-semver-checks)"
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/cargo-bench"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(cargo-bench)"
+    open-pull-requests-limit: 10

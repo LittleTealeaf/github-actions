@@ -2,10 +2,10 @@
 
 A collection of reusable composite GitHub Actions and workflows for CI/CD pipelines.
 
-## Actions
+## Composite Actions
 
 ### `cargo-clippy`
-Runs `cargo clippy` with JSON message formatting, SARIF conversion via `clippy-sarif` / `sarif-fmt`, and uploads the results to GitHub Code Scanning (SARIF).
+Runs `cargo clippy` with JSON message formatting, SARIF conversion via `clippy-sarif` / `sarif-fmt`, uploads the results to GitHub Code Scanning (SARIF), and optionally fails the job when clippy exits non-zero.
 
 > **Note**: If `upload-sarif` is enabled (default `true`), the workflow calling this action requires the `security-events: write` permission.
 
@@ -19,15 +19,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run Cargo Clippy
-        uses: LittleTealeaf/github-actions/cargo-clippy@main
+        uses: LittleTealeaf/github-actions/cargo-clippy@v1
         with:
           toolchain: 'stable'
+          cache-key: 'clippy'
           args: '--all --no-deps --all-features'
           clippy-args: '-W clippy::todo'
+          fail-on-error: 'false' # set to 'true' to fail the job after uploading SARIF
 ```
 
 ### `cargo-test-coverage`
-Runs `cargo llvm-cov test`, exports an LCOV coverage report, uploads the coverage artifact, and writes a coverage summary to the GitHub Actions Job Summary. Supports specifying packages, workspaces, features, and custom arguments.
+Runs `cargo llvm-cov test` (or `cargo llvm-cov nextest`), exports an LCOV coverage report, uploads the coverage artifact, and writes a coverage summary to the GitHub Actions Job Summary. Supports specifying packages, workspaces, features, line-coverage thresholds, and optional built-in Rust toolchain setup.
 
 ```yaml
 jobs:
@@ -35,36 +37,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          components: llvm-tools
       - name: Run Cargo Test Coverage
-        uses: LittleTealeaf/github-actions/cargo-test-coverage@main
+        uses: LittleTealeaf/github-actions/cargo-test-coverage@v1
         with:
-          workspaces: '' # optional space-separated list, e.g. "crate-a crate-b", or 'true' to pass --workspace
-          features: '' # optional feature flags, e.g. "feat1,feat2" or 'all' for --all-features
+          setup-rust: 'true' # set to 'false' (default) if you already ran setup-rust-toolchain
+          toolchain: 'stable'
+          cache-key: 'coverage'
+          use-nextest: 'false' # set to 'true' to run via cargo-nextest
+          workspaces: '' # space-separated packages, or 'true' for --workspace
+          features: '' # feature list, or 'all' for --all-features
           all-targets: 'false'
           no-fail-fast: 'true'
+          fail-under-lines: '' # optional minimum line coverage percentage (e.g. '80')
           output-path: 'lcov.info'
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
 ```
 
 ### `cargo-doc-pages`
-Builds Rust documentation (`cargo doc`), generates a root redirect `index.html` to the crate docs, sets up `.nojekyll`, packages the documentation, and deploys it to GitHub Pages.
+Builds Rust documentation (`cargo doc`), generates a root redirect `index.html` to the crate docs, sets up `.nojekyll`, packages the documentation, and optionally deploys it to GitHub Pages. Can also be used as a strict CI docs check with `deny-warnings: 'true'` and `deploy: 'false'`.
 
-> **Note**: Requires the following workflow permissions and concurrency settings:
-> ```yaml
-> permissions:
->   contents: read
->   pages: write
->   id-token: write
->
-> concurrency:
->   group: "pages"
->   cancel-in-progress: false
-> ```
+> **Note**: When `deploy: 'true'`, the calling workflow requires `pages: write`, `id-token: write`, and a `pages` concurrency group.
 
 ```yaml
 jobs:
@@ -81,12 +74,79 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build & Deploy Docs
         id: deploy-docs
-        uses: LittleTealeaf/github-actions/cargo-doc-pages@main
+        uses: LittleTealeaf/github-actions/cargo-doc-pages@v1
         with:
           crate-name: '' # optional: auto-detected from Cargo.toml if omitted
           toolchain: 'stable'
+          cache-key: 'docs'
           args: '--no-deps --all-features --workspace'
+          deny-warnings: 'false' # set to 'true' to pass -D warnings in RUSTDOCFLAGS
+          rustdocflags: ''
           deploy: 'true'
+```
+
+### `cargo-semver-checks`
+Runs `cargo-semver-checks check-release` against a git baseline (automatically defaulting to `origin/${{ github.base_ref }}` on pull requests) or crates.io, and writes a formatted report to the GitHub Actions Job Summary.
+
+> **Note**: Ensure `actions/checkout` uses `fetch-depth: 0` when comparing against a git revision.
+
+```yaml
+jobs:
+  semver-checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run SemVer Checks
+        uses: LittleTealeaf/github-actions/cargo-semver-checks@v1
+        with:
+          package: 'my-crate'
+          all-features: 'true'
+          summary-title: 'SemVer Compatibility Check (Advisory)'
+```
+
+### `cargo-bench`
+Runs Rust benchmarks via `cargo bench`, writes the output to the GitHub Actions Job Summary, and optionally uploads `target/criterion` as an artifact. Supports `smoke-test: 'true'` (`-- --test`) for fast CI compile/smoke checks.
+
+```yaml
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Benchmarks
+        uses: LittleTealeaf/github-actions/cargo-bench@v1
+        with:
+          bench: 'my_bench'
+          bench-args: '--warm-up-time 1 --measurement-time 2'
+          smoke-test: 'false' # set to 'true' in CI for compile & smoke check
+          artifact-name: 'criterion-report'
+```
+
+### `binary-size`
+Language-agnostic release binary size tracker. Measures a built binary, caches the default branch baseline via `actions/cache`, writes a size table to the Job Summary, and posts or updates a sticky PR comment with the byte/KB/% delta.
+
+> **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
+
+```yaml
+jobs:
+  binary-size:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release -p my-app
+      - name: Track Binary Size
+        uses: LittleTealeaf/github-actions/binary-size@v1
+        with:
+          binary-path: 'target/release/my-app'
+          target-label: 'linux-x86_64'
+          default-branch: 'main'
 ```
 
 ### `uv-test-coverage`
@@ -99,7 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run UV Test Coverage
-        uses: LittleTealeaf/github-actions/uv-test-coverage@main
+        uses: LittleTealeaf/github-actions/uv-test-coverage@v1
         with:
           python-version: '3.12'
           uv-version: 'latest'
@@ -108,6 +168,87 @@ jobs:
           output-path: 'lcov.info'
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
+```
+
+---
+
+## Reusable Workflows
+
+### `pr-lint.yml`
+Validates that pull request titles follow Conventional Commits using `amannn/action-semantic-pull-request`.
+
+```yaml
+name: PR Title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  pr-lint:
+    permissions:
+      pull-requests: read
+    uses: LittleTealeaf/github-actions/.github/workflows/pr-lint.yml@v1
+```
+
+### `dependabot-auto-merge.yml`
+Automatically enables auto-merge on Dependabot PRs for `semver-patch` and `semver-minor` updates (and optionally `semver-major` via `allow-major: true`).
+
+```yaml
+name: Dependabot Auto-Merge
+on:
+  pull_request_target: {}
+
+jobs:
+  auto-merge:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: LittleTealeaf/github-actions/.github/workflows/dependabot-auto-merge.yml@v1
+    with:
+      merge-method: 'squash'
+      allow-major: false
+```
+
+### `rust-security.yml`
+Runs `cargo-audit` (creating GitHub issues on `main`/`master` pushes and scheduled runs) and `cargo-deny`.
+
+```yaml
+name: Security
+on:
+  schedule:
+    - cron: '0 8 * * 1'
+  push:
+    branches: ['main']
+    paths: ['Cargo.toml', '**/Cargo.toml', 'Cargo.lock', 'deny.toml']
+  pull_request:
+    branches: ['main']
+    paths: ['Cargo.toml', '**/Cargo.toml', 'Cargo.lock', 'deny.toml']
+  workflow_dispatch:
+
+jobs:
+  security:
+    permissions:
+      contents: read
+      issues: write
+    uses: LittleTealeaf/github-actions/.github/workflows/rust-security.yml@v1
+```
+
+### `rust-release-artifacts.yml`
+Builds cross-platform Rust release binaries (defaulting to Linux `x86_64`, Windows `x86_64`, and macOS `aarch64`), packages `.zip` archives with per-file `.sha256` checksums, generates SLSA build provenance attestations, writes a combined `SHA256SUMS.txt` + size summary, and uploads assets to the GitHub Release.
+
+```yaml
+jobs:
+  release-artifacts:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: LittleTealeaf/github-actions/.github/workflows/rust-release-artifacts.yml@v1
+    with:
+      tag: v1.0.0
+      package: my-app
+      binary-name: my-app
+      upload: true
 ```
 
 ---

@@ -11,6 +11,10 @@ inputs:
     description: 'Rust toolchain components'
     required: false
     default: 'clippy'
+  cache-key:
+    description: 'Cache key for Rust toolchain'
+    required: false
+    default: 'clippy'
   working-directory:
     description: 'Working directory for cargo commands'
     required: false
@@ -23,6 +27,10 @@ inputs:
     description: 'Arguments passed to clippy after --'
     required: false
     default: '-W clippy::todo'
+  fail-on-error:
+    description: 'Whether to fail the action when cargo clippy exits non-zero (after uploading SARIF)'
+    required: false
+    default: 'false'
   upload-sarif:
     description: 'Whether to upload SARIF results to GitHub code scanning'
     required: false
@@ -40,18 +48,22 @@ runs:
       with:
         toolchain: ${{ inputs.toolchain }}
         components: ${{ inputs.components }}
+        cache-key: ${{ inputs.cache-key }}
 
     - name: Install Components
-      uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.49.18
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
       with:
         tool: sarif-fmt,clippy-sarif
 
     - name: Run Clippy
+      id: clippy
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
+        set +e
         cargo clippy ${{ inputs.args }} --message-format=json -- ${{ inputs.clippy-args }} | sort | uniq | clippy-sarif | tee ${{ inputs.sarif-file }} | sarif-fmt
-      continue-on-error: true
+        CLIPPY_STATUS=${PIPESTATUS[0]}
+        echo "clippy_exit_code=$CLIPPY_STATUS" >> "$GITHUB_OUTPUT"
 
     - name: Upload Clippy Results
       if: inputs.upload-sarif == 'true' && inputs.sarif-file != ''
@@ -59,3 +71,10 @@ runs:
       with:
         sarif_file: ${{ inputs.working-directory }}/${{ inputs.sarif-file }}
         wait-for-processing: true
+
+    - name: Enforce Clippy Status
+      if: inputs.fail-on-error == 'true' && steps.clippy.outputs.clippy_exit_code != '0'
+      shell: bash
+      run: |
+        echo "cargo clippy exited with status ${{ steps.clippy.outputs.clippy_exit_code }}"
+        exit "${{ steps.clippy.outputs.clippy_exit_code }}"
