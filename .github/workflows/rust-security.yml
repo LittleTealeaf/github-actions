@@ -1,0 +1,63 @@
+name: Rust Security
+
+on:
+  workflow_call:
+    inputs:
+      run-audit:
+        description: "Whether to run cargo-audit"
+        required: false
+        type: boolean
+        default: true
+      run-deny:
+        description: "Whether to run cargo-deny"
+        required: false
+        type: boolean
+        default: true
+      create-issues:
+        description: "Whether cargo-audit should create GitHub issues on main/master pushes and scheduled runs"
+        required: false
+        type: boolean
+        default: true
+      deny-command:
+        description: "Command passed to cargo-deny"
+        required: false
+        type: string
+        default: "check"
+      manifest-path:
+        description: "Optional path to Cargo.toml for cargo-deny"
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+jobs:
+  audit:
+    name: Cargo Audit
+    if: ${{ inputs.run-audit }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Audit Rust Dependencies
+        uses: actions-rust-lang/audit@72c09e02f132669d52284a3323acdb503cfc1a24 # v1.1.0
+        with:
+          createIssues: ${{ inputs.create-issues && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'schedule') }}
+
+  deny:
+    name: Cargo Deny
+    if: ${{ inputs.run-deny }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: ${{ inputs.deny-command }}
+          manifest-path: ${{ inputs.manifest-path }}

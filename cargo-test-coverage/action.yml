@@ -3,10 +3,26 @@ description: 'Runs cargo llvm-cov test, generates LCOV coverage report, uploads 
 author: 'Thomas Kwashnak'
 
 inputs:
+  setup-rust:
+    description: 'Whether to set up the Rust toolchain with llvm-tools inside this action'
+    required: false
+    default: 'false'
+  toolchain:
+    description: 'Rust toolchain version to use (when setup-rust is true)'
+    required: false
+    default: 'stable'
+  cache-key:
+    description: 'Cache key for Rust toolchain (when setup-rust is true)'
+    required: false
+    default: 'coverage'
   working-directory:
     description: 'Working directory for cargo commands'
     required: false
     default: '.'
+  use-nextest:
+    description: 'Whether to run tests via cargo llvm-cov nextest instead of cargo llvm-cov test'
+    required: false
+    default: 'false'
   workspaces:
     description: 'Workspace member(s) or package(s) to test (space-separated, e.g. "pkg1 pkg2"). If "true", passes --workspace. If left blank, does not define any package/workspace flags.'
     required: false
@@ -43,8 +59,12 @@ inputs:
     description: 'Regex pattern of files to ignore in coverage'
     required: false
     default: ''
+  fail-under-lines:
+    description: 'Fail if line coverage percentage is below this threshold (e.g. "80")'
+    required: false
+    default: ''
   args:
-    description: 'Additional raw arguments passed to cargo llvm-cov test'
+    description: 'Additional raw arguments passed to cargo llvm-cov'
     required: false
     default: ''
   test-args:
@@ -75,16 +95,28 @@ inputs:
 runs:
   using: 'composite'
   steps:
-    - name: Install Components
-      uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.49.18
+    - name: Setup Rust
+      if: inputs.setup-rust == 'true'
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
-        tool: cargo-llvm-cov
+        toolchain: ${{ inputs.toolchain }}
+        components: llvm-tools
+        cache-key: ${{ inputs.cache-key }}
+
+    - name: Install Components
+      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      with:
+        tool: ${{ inputs.use-nextest == 'true' && 'cargo-llvm-cov,nextest' || 'cargo-llvm-cov' }}
 
     - name: Run Tests with Coverage
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
-        CMD=("cargo" "llvm-cov" "test")
+        if [ "${{ inputs.use-nextest }}" = "true" ]; then
+          CMD=("cargo" "llvm-cov" "nextest")
+        else
+          CMD=("cargo" "llvm-cov" "test")
+        fi
 
         if [ "${{ inputs.all-features }}" = "true" ] || [ "${{ inputs.features }}" = "all" ] || [ "${{ inputs.features }}" = "true" ] || [ "${{ inputs.features }}" = "--all-features" ]; then
           CMD+=("--all-features")
@@ -126,6 +158,10 @@ runs:
           CMD+=("--ignore-filename-regex" "${{ inputs.ignore-filename-regex }}")
         fi
 
+        if [ -n "${{ inputs.fail-under-lines }}" ]; then
+          CMD+=("--fail-under-lines" "${{ inputs.fail-under-lines }}")
+        fi
+
         if [ -n "${{ inputs.args }}" ]; then
           read -ra EXTRA <<< "${{ inputs.args }}"
           CMD+=("${EXTRA[@]}")
@@ -142,7 +178,7 @@ runs:
 
     - name: Upload Coverage Artifact
       if: inputs.upload-artifact == 'true' && inputs.artifact-name != ''
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4.6.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.working-directory }}/${{ inputs.output-path }}
