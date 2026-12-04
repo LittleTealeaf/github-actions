@@ -1,17 +1,22 @@
 name: 'Binary Size'
-description: 'Measures a built binary size, caches a baseline from the default branch, writes a job summary, and posts a PR size delta comment'
+description: 'Measures one or more built binary sizes (supporting paths and globs), caches a baseline from the default branch, writes a job summary, and posts a PR size delta comment'
 author: 'Thomas Kwashnak'
 
 inputs:
   binary-path:
-    description: 'Path to the compiled binary to measure (e.g. target/release/my-app)'
-    required: true
+    description: 'Path or glob pattern to a compiled binary to measure (e.g. target/release/my-app). Supports newline-separated paths/globs. Either binary-path or binary-paths must be provided.'
+    required: false
+    default: ''
+  binary-paths:
+    description: 'Newline-separated list of file paths, glob patterns (e.g. target/release/*), or name=path mappings to measure. Blank lines and lines starting with # are ignored.'
+    required: false
+    default: ''
   name:
-    description: 'Display name for the binary (defaults to the basename of binary-path)'
+    description: 'Display name for the binary when measuring a single file (defaults to the basename of the binary)'
     required: false
     default: ''
   target-label:
-    description: 'Optional target label shown alongside the binary name in PR comments (e.g. linux-x86_64)'
+    description: 'Optional target label shown alongside each binary name in PR comments (e.g. linux-x86_64)'
     required: false
     default: 'linux-x86_64'
   cache-prefix:
@@ -41,11 +46,17 @@ inputs:
 
 outputs:
   bytes:
-    description: 'Binary size in bytes'
+    description: 'Total binary size in bytes across all measured files'
     value: ${{ steps.measure.outputs.bytes }}
   human-size:
-    description: 'Human-readable binary size (e.g. 4.12 MB)'
+    description: 'Human-readable total binary size (e.g. 4.12 MB)'
     value: ${{ steps.measure.outputs.human_size }}
+  sizes:
+    description: 'JSON object mapping each binary display name to { "bytes", "human_size", "path" }'
+    value: ${{ steps.measure.outputs.sizes }}
+  count:
+    description: 'Number of binaries measured'
+    value: ${{ steps.measure.outputs.count }}
 
 runs:
   using: 'composite'
@@ -65,38 +76,141 @@ runs:
       shell: bash
       env:
         BINARY_PATH: ${{ inputs.binary-path }}
+        BINARY_PATHS: ${{ inputs.binary-paths }}
         DISPLAY_NAME: ${{ inputs.name }}
         EVENT_NAME: ${{ github.event_name }}
         COMMIT_SHA: ${{ github.sha }}
         WRITE_SUMMARY: ${{ inputs.summary }}
       run: |
         python3 - <<'PY'
+        import glob
         import json
         import os
         import sys
+        from collections import Counter
         from pathlib import Path
 
-        bin_path = Path(os.environ["BINARY_PATH"])
-        if not bin_path.is_file():
-            print(f"Error: binary not found at {bin_path}", file=sys.stderr)
+        def parse_entries(raw: str):
+            entries = []
+            for raw_line in raw.splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                entries.append(line)
+            return entries
+
+        raw_entries = parse_entries(os.environ.get("BINARY_PATH", "")) + parse_entries(
+            os.environ.get("BINARY_PATHS", "")
+        )
+        if not raw_entries:
+            print(
+                "Error: at least one path or glob must be provided via 'binary-path' or 'binary-paths'",
+                file=sys.stderr,
+            )
             sys.exit(1)
 
-        size_bytes = bin_path.stat().st_size
-        mb_str = f"{size_bytes / 1048576:.2f} MB"
-        display_name = os.environ.get("DISPLAY_NAME", "").strip() or bin_path.name
+        resolved = []  # list of (Path, original_str, custom_name_or_None)
+        seen_realpaths = set()
+
+        for entry in raw_entries:
+            custom_name = None
+            pattern = entry
+
+            # Support optional `name=path_or_glob` unless the raw entry itself is an existing file
+            if "=" in entry and not Path(entry).is_file():
+                maybe_name, maybe_pattern = entry.split("=", 1)
+                maybe_name = maybe_name.strip()
+                maybe_pattern = maybe_pattern.strip()
+                if maybe_name and maybe_pattern:
+                    custom_name = maybe_name
+                    pattern = maybe_pattern
+
+            candidate = Path(pattern)
+            if candidate.is_file():
+                matches = [candidate]
+            elif glob.has_magic(pattern):
+                matches = sorted(
+                    (Path(p) for p in glob.glob(pattern, recursive=True) if Path(p).is_file()),
+                    key=lambda p: str(p),
+                )
+                if not matches:
+                    print(f"Error: no binaries matched pattern '{pattern}'", file=sys.stderr)
+                    sys.exit(1)
+            else:
+                print(f"Error: binary not found at {pattern}", file=sys.stderr)
+                sys.exit(1)
+
+            for match in matches:
+                real = match.resolve()
+                if real in seen_realpaths:
+                    continue
+                seen_realpaths.add(real)
+                if custom_name and len(matches) > 1:
+                    item_name = f"{custom_name}/{match.name}"
+                else:
+                    item_name = custom_name
+                resolved.append((match, str(match), item_name))
+
+        if not resolved:
+            print("Error: no binaries resolved", file=sys.stderr)
+            sys.exit(1)
+
+        single_display_override = os.environ.get("DISPLAY_NAME", "").strip()
+        items = []
+        for path_obj, orig_str, custom_name in resolved:
+            if custom_name:
+                name = custom_name
+            elif len(resolved) == 1 and single_display_override:
+                name = single_display_override
+            else:
+                name = path_obj.name
+            items.append({"path_obj": path_obj, "path": orig_str, "name": name})
+
+        # Disambiguate colliding display names by falling back to the path string
+        name_counts = Counter(item["name"] for item in items)
+        for item in items:
+            if name_counts[item["name"]] > 1:
+                item["name"] = item["path"]
+
+        total_bytes = 0
+        sizes_map = {}
+        baseline_binaries = {}
+
+        for item in items:
+            size_bytes = item["path_obj"].stat().st_size
+            mb_str = f"{size_bytes / 1048576:.2f} MB"
+            total_bytes += size_bytes
+            sizes_map[item["name"]] = {
+                "bytes": size_bytes,
+                "human_size": mb_str,
+                "path": item["path"],
+            }
+            baseline_binaries[item["name"]] = {"bytes": size_bytes}
+            print(f"{item['name']}: {mb_str} ({size_bytes} bytes)")
+
+        total_mb_str = f"{total_bytes / 1048576:.2f} MB"
+        if len(items) > 1:
+            print(f"Total ({len(items)} files): {total_mb_str} ({total_bytes} bytes)")
 
         gh_output = os.environ.get("GITHUB_OUTPUT")
         if gh_output:
             with open(gh_output, "a", encoding="utf-8") as f:
-                f.write(f"bytes={size_bytes}\n")
-                f.write(f"human_size={mb_str}\n")
-                f.write(f"display_name={display_name}\n")
+                f.write(f"bytes={total_bytes}\n")
+                f.write(f"human_size={total_mb_str}\n")
+                f.write(f"sizes={json.dumps(sizes_map, separators=(',', ':'))}\n")
+                f.write(f"count={len(items)}\n")
 
         baseline_dir = Path(".ci-binary-size")
         baseline_dir.mkdir(parents=True, exist_ok=True)
         if os.environ.get("EVENT_NAME") != "pull_request":
             (baseline_dir / "baseline.json").write_text(
-                json.dumps({"bytes": size_bytes, "sha": os.environ.get("COMMIT_SHA", "")}),
+                json.dumps(
+                    {
+                        "bytes": total_bytes,
+                        "sha": os.environ.get("COMMIT_SHA", ""),
+                        "binaries": baseline_binaries,
+                    }
+                ),
                 encoding="utf-8",
             )
 
@@ -107,9 +221,14 @@ runs:
                     f.write("## Release Binary Size\n\n")
                     f.write("| Binary | Size |\n")
                     f.write("| :--- | ---: |\n")
-                    f.write(f"| `{display_name}` | **{mb_str}** ({size_bytes} bytes) |\n")
-
-        print(f"{display_name}: {mb_str} ({size_bytes} bytes)")
+                    for name, info in sizes_map.items():
+                        f.write(
+                            f"| `{name}` | **{info['human_size']}** ({info['bytes']} bytes) |\n"
+                        )
+                    if len(sizes_map) > 1:
+                        f.write(
+                            f"| **Total** | **{total_mb_str}** ({total_bytes} bytes) |\n"
+                        )
         PY
 
     - name: Save Baseline Size
@@ -123,8 +242,8 @@ runs:
       if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
-        CURRENT_BYTES: ${{ steps.measure.outputs.bytes }}
-        DISPLAY_NAME: ${{ steps.measure.outputs.display_name }}
+        SIZES_JSON: ${{ steps.measure.outputs.sizes }}
+        TOTAL_BYTES: ${{ steps.measure.outputs.bytes }}
         TARGET_LABEL: ${{ inputs.target-label }}
         DEFAULT_BRANCH: ${{ inputs.default-branch }}
         COMMENT_MARKER: ${{ inputs.comment-marker }}
@@ -134,11 +253,12 @@ runs:
           const MARKER = process.env.COMMENT_MARKER;
           const { owner, repo } = context.repo;
           const issue_number = context.payload.pull_request.number;
-          const currentBytes = Number(process.env.CURRENT_BYTES);
-          const displayName = process.env.DISPLAY_NAME;
+          const sizes = JSON.parse(process.env.SIZES_JSON || '{}');
+          const entries = Object.entries(sizes);
+          const totalBytes = Number(process.env.TOTAL_BYTES);
           const targetLabel = process.env.TARGET_LABEL;
           const defaultBranch = process.env.DEFAULT_BRANCH || 'main';
-          const label = targetLabel ? `\`${displayName}\` (${targetLabel})` : `\`${displayName}\``;
+          const formatLabel = (name) => (targetLabel ? `\`${name}\` (${targetLabel})` : `\`${name}\``);
 
           const fmtMB = (b) => `${(b / 1048576).toFixed(2)} MB`;
           const fmtDelta = (d) => {
@@ -146,6 +266,12 @@ runs:
             const abs = Math.abs(d);
             const kb = (abs / 1024).toFixed(1);
             return `${sign}${kb} KB (${sign}${abs} B)`;
+          };
+          const fmtDeltaCell = (current, base) => {
+            const diff = current - base;
+            const pct = base > 0 ? ((diff / base) * 100).toFixed(2) : '0.00';
+            const icon = diff > 0 ? '🔺' : diff < 0 ? '🔽' : '➖';
+            return `${icon} ${fmtDelta(diff)} (${diff > 0 ? '+' : ''}${pct}%)`;
           };
 
           let baseline = null;
@@ -155,23 +281,76 @@ runs:
             baseline = null;
           }
 
+          const getBaselineBytes = (name) => {
+            if (!baseline) return null;
+            if (baseline.binaries && typeof baseline.binaries === 'object') {
+              const entry = baseline.binaries[name];
+              if (entry && typeof entry.bytes === 'number') return entry.bytes;
+              return null;
+            }
+            // Backwards compatibility with legacy single-binary baseline.json
+            if (entries.length === 1 && typeof baseline.bytes === 'number') {
+              return baseline.bytes;
+            }
+            return null;
+          };
+
+          const hasAnyBaseline =
+            baseline !== null &&
+            (entries.some(([name]) => getBaselineBytes(name) !== null) ||
+              (baseline.binaries && Object.keys(baseline.binaries).length > 0));
+
           let rows;
-          if (baseline && typeof baseline.bytes === 'number') {
-            const diff = currentBytes - baseline.bytes;
-            const pct = baseline.bytes > 0 ? ((diff / baseline.bytes) * 100).toFixed(2) : '0.00';
-            const icon = diff > 0 ? '🔺' : diff < 0 ? '🔽' : '➖';
+          if (hasAnyBaseline) {
             const shortSha = (baseline.sha || '').slice(0, 7) || defaultBranch;
             rows = [
               `| Binary | \`${defaultBranch}\` (\`${shortSha}\`) | PR | Delta |`,
               '| :--- | ---: | ---: | ---: |',
-              `| ${label} | ${fmtMB(baseline.bytes)} | **${fmtMB(currentBytes)}** | ${icon} ${fmtDelta(diff)} (${diff > 0 ? '+' : ''}${pct}%) |`,
             ];
+            let matchedBaseTotal = 0;
+            let allMatched = true;
+
+            for (const [name, info] of entries) {
+              const baseBytes = getBaselineBytes(name);
+              if (baseBytes !== null) {
+                matchedBaseTotal += baseBytes;
+                rows.push(
+                  `| ${formatLabel(name)} | ${fmtMB(baseBytes)} | **${fmtMB(info.bytes)}** | ${fmtDeltaCell(info.bytes, baseBytes)} |`
+                );
+              } else {
+                allMatched = false;
+                rows.push(
+                  `| ${formatLabel(name)} | _New_ | **${fmtMB(info.bytes)}** | 🆕 |`
+                );
+              }
+            }
+
+            if (entries.length > 1) {
+              const baseTotal =
+                allMatched
+                  ? matchedBaseTotal
+                  : typeof baseline.bytes === 'number'
+                    ? baseline.bytes
+                    : matchedBaseTotal;
+              rows.push(
+                `| **Total** | ${fmtMB(baseTotal)} | **${fmtMB(totalBytes)}** | ${fmtDeltaCell(totalBytes, baseTotal)} |`
+              );
+            }
           } else {
             rows = [
               '| Binary | PR Size | Baseline |',
               '| :--- | ---: | :--- |',
-              `| ${label} | **${fmtMB(currentBytes)}** (${currentBytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`,
             ];
+            for (const [name, info] of entries) {
+              rows.push(
+                `| ${formatLabel(name)} | **${fmtMB(info.bytes)}** (${info.bytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`
+              );
+            }
+            if (entries.length > 1) {
+              rows.push(
+                `| **Total** | **${fmtMB(totalBytes)}** (${totalBytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`
+              );
+            }
           }
 
           const body = [

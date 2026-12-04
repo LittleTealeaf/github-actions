@@ -127,7 +127,7 @@ jobs:
 ```
 
 ### `binary-size`
-Language-agnostic release binary size tracker. Measures a built binary, caches the default branch baseline via `actions/cache`, writes a size table to the Job Summary, and posts or updates a sticky PR comment with the byte/KB/% delta.
+Language-agnostic release binary size tracker. Measures one or more built binaries (supporting explicit paths, glob patterns including `**`, and optional `name=path` labels), caches the default branch baseline via `actions/cache`, writes a size table to the Job Summary, and posts or updates a sticky PR comment with per-binary and total byte/KB/% deltas.
 
 > **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
@@ -140,11 +140,17 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release -p my-app
-      - name: Track Binary Size
+      - run: cargo build --release --workspace
+      - name: Track Binary Sizes
         uses: LittleTealeaf/github-actions/binary-size@v1
         with:
-          binary-path: 'target/release/my-app'
+          # Single file or glob:
+          # binary-path: 'target/release/my-app'
+          # Or multiple files / globs / custom labels:
+          binary-paths: |
+            cli=target/release/my-cli
+            target/release/my-daemon
+            dist/**/*.wasm
           target-label: 'linux-x86_64'
           default-branch: 'main'
 ```
