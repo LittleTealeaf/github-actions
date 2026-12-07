@@ -1,0 +1,260 @@
+name: 'Cargo Binary Size'
+description: 'Builds Cargo release binaries, measures sizes, compares against cached or locally-built base branch baseline on PRs, and posts a simple sticky PR comment'
+author: 'Thomas Kwashnak'
+
+inputs:
+  toolchain:
+    description: 'Rust toolchain version to use'
+    required: false
+    default: 'stable'
+  cache-key:
+    description: 'Cache key for Rust toolchain'
+    required: false
+    default: 'binary-size'
+  setup-rust:
+    description: 'Whether to set up the Rust toolchain inside this action'
+    required: false
+    default: 'true'
+  working-directory:
+    description: 'Working directory containing the Cargo project'
+    required: false
+    default: '.'
+  cargo-args:
+    description: 'Arguments passed to cargo build'
+    required: false
+    default: '--release --all'
+  target-label:
+    description: 'Optional target label shown in the heading (e.g. linux-x86_64)'
+    required: false
+    default: ''
+  default-branch:
+    description: 'Branch name on which push events save a baseline (defaults to repository default branch or main)'
+    required: false
+    default: ''
+  cache-prefix:
+    description: 'Cache key prefix for saving/restoring baseline measurements'
+    required: false
+    default: 'cargo-binary-size'
+  cache-baseline:
+    description: 'Whether to restore and save baseline sizes using actions/cache'
+    required: false
+    default: 'true'
+  fallback-build-base:
+    description: 'When on a PR and no cached baseline is found, check out the base branch locally and build it to compare'
+    required: false
+    default: 'true'
+  comment-on-pr:
+    description: 'Whether to post or update a sticky size comparison comment on pull requests (requires pull-requests: write)'
+    required: false
+    default: 'true'
+  comment-marker:
+    description: 'HTML comment marker used to identify and update the sticky PR comment'
+    required: false
+    default: '<!-- cargo-binary-size -->'
+  summary:
+    description: 'Whether to write the binary size report to the GitHub Actions job summary'
+    required: false
+    default: 'true'
+  token:
+    description: 'GitHub token used to check out the base branch on cache miss and comment on PRs'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  bytes:
+    description: 'Total binary size in bytes across all built binaries'
+    value: ${{ steps.measure.outputs.bytes }}
+  human-size:
+    description: 'Human-readable total binary size (e.g. 4.12 MB)'
+    value: ${{ steps.measure.outputs.human_size }}
+  sizes:
+    description: 'JSON object mapping each binary name to { "bytes", "human_size", "path" }'
+    value: ${{ steps.measure.outputs.sizes }}
+  count:
+    description: 'Number of binaries measured'
+    value: ${{ steps.measure.outputs.count }}
+  baseline-source:
+    description: 'Where the PR baseline came from (cache, local-build, or none)'
+    value: ${{ steps.measure.outputs.baseline_source }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve Branch Metadata
+      id: meta
+      shell: bash
+      env:
+        INPUT_DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        REPO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        EVENT_NAME: ${{ github.event_name }}
+        GITHUB_REF: ${{ github.ref }}
+        GITHUB_BASE_REF: ${{ github.base_ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        DEFAULT_BRANCH="${INPUT_DEFAULT_BRANCH:-${REPO_DEFAULT_BRANCH:-main}}"
+        BASE_REF="${GITHUB_BASE_REF:-$DEFAULT_BRANCH}"
+        IS_DEFAULT_PUSH="false"
+        if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+          IS_DEFAULT_PUSH="true"
+        fi
+        {
+          echo "default_branch=$DEFAULT_BRANCH"
+          echo "base_ref=$BASE_REF"
+          echo "base_sha=$PR_BASE_SHA"
+          echo "is_default_branch_push=$IS_DEFAULT_PUSH"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Setup Rust
+      if: inputs.setup-rust == 'true'
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        cache-key: ${{ inputs.cache-key }}
+
+    - name: Restore Baseline Cache
+      if: inputs.cache-baseline == 'true' && github.event_name == 'pull_request'
+      id: restore_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cargo-binary-size/baseline.json
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.base_ref }}-${{ steps.meta.outputs.base_sha }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.base_ref }}-
+
+    - name: Check Baseline Cache
+      id: check_baseline
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: |
+        if [ -f ".ci-cargo-binary-size/baseline.json" ]; then
+          echo "has_baseline=true" >> "$GITHUB_OUTPUT"
+          echo "source=cache" >> "$GITHUB_OUTPUT"
+        else
+          echo "has_baseline=false" >> "$GITHUB_OUTPUT"
+          echo "source=none" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Checkout Base Branch (Fallback)
+      if: github.event_name == 'pull_request' && inputs.fallback-build-base == 'true' && steps.check_baseline.outputs.has_baseline != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.meta.outputs.base_sha || steps.meta.outputs.base_ref }}
+        path: _ci_cargo_binary_size_base
+        token: ${{ inputs.token }}
+        fetch-depth: 1
+        persist-credentials: false
+
+    - name: Build & Measure Base Branch (Fallback)
+      id: build_base
+      if: github.event_name == 'pull_request' && inputs.fallback-build-base == 'true' && steps.check_baseline.outputs.has_baseline != 'true'
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.working-directory }}
+        CARGO_ARGS: ${{ inputs.cargo-args }}
+        BASE_SHA: ${{ steps.meta.outputs.base_sha }}
+        BASE_REF: ${{ steps.meta.outputs.base_ref }}
+      run: |
+        set -euo pipefail
+        trap 'rm -rf _ci_cargo_binary_size_base' EXIT
+        TARGET_DIR="${CARGO_TARGET_DIR:-$(cd "$WORK_DIR" && pwd)/target}"
+        BASE_WORK_DIR="_ci_cargo_binary_size_base/$WORK_DIR"
+        python3 "${{ github.action_path }}/measure.py" build-base \
+          --working-dir "$BASE_WORK_DIR" \
+          --cargo-args "$CARGO_ARGS" \
+          --target-dir "$TARGET_DIR" \
+          --output ".ci-cargo-binary-size/baseline.json" \
+          --sha "$BASE_SHA" \
+          --branch "$BASE_REF"
+        if [ -f ".ci-cargo-binary-size/baseline.json" ]; then
+          echo "source=local-build" >> "$GITHUB_OUTPUT"
+        else
+          echo "source=none" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build & Measure Current Branch
+      id: measure
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.working-directory }}
+        CARGO_ARGS: ${{ inputs.cargo-args }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMIT_SHA: ${{ github.sha }}
+        BRANCH_NAME: ${{ github.ref_name }}
+        BASE_REF: ${{ steps.meta.outputs.base_ref }}
+        BASELINE_SOURCE: ${{ steps.build_base.outputs.source || steps.check_baseline.outputs.source || 'none' }}
+        TARGET_LABEL: ${{ inputs.target-label }}
+        COMMENT_MARKER: ${{ inputs.comment-marker }}
+        WRITE_SUMMARY: ${{ inputs.summary }}
+      run: |
+        set -euo pipefail
+        python3 "${{ github.action_path }}/measure.py" measure \
+          --working-dir "$WORK_DIR" \
+          --cargo-args "$CARGO_ARGS" \
+          --state-dir ".ci-cargo-binary-size" \
+          --event-name "$EVENT_NAME" \
+          --sha "$COMMIT_SHA" \
+          --branch "$BRANCH_NAME" \
+          --base-ref "$BASE_REF" \
+          --baseline-source "$BASELINE_SOURCE" \
+          --target-label "$TARGET_LABEL" \
+          --comment-marker "$COMMENT_MARKER" \
+          --write-summary "$WRITE_SUMMARY"
+
+    - name: Save Baseline Cache
+      if: inputs.cache-baseline == 'true' && steps.meta.outputs.is_default_branch_push == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cargo-binary-size/baseline.json
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.sha }}
+
+    - name: Comment Binary Size on PR
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        COMMENT_MARKER: ${{ inputs.comment-marker }}
+        COMMENT_PATH: .ci-cargo-binary-size/comment.md
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('fs');
+          const marker = process.env.COMMENT_MARKER;
+          const body = fs.readFileSync(process.env.COMMENT_PATH, 'utf8').trim();
+          const { owner, repo } = context.repo;
+          const issue_number = context.payload.pull_request.number;
+
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => typeof c.body === 'string' && c.body.includes(marker)
+            );
+            if (existing) {
+              if (existing.body.trim() !== body) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              }
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+          } catch (err) {
+            if (err && err.status === 403) {
+              core.warning(
+                'Unable to post binary size comment due to insufficient permissions (e.g. fork PR).'
+              );
+            } else {
+              throw err;
+            }
+          }

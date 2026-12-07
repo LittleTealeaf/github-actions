@@ -177,6 +177,60 @@ jobs:
           upload-artifact: 'false'
           summary: 'true'
 
+  test-cargo-binary-size:
+    name: Test Cargo Binary Size
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Unit Tests
+        run: python3 -m unittest cargo-binary-size/test_measure.py
+
+      - name: Run Cargo Binary Size Action
+        id: cargo_size
+        uses: ./cargo-binary-size
+        with:
+          working-directory: fixtures/sample-crate
+          cache-baseline: 'false'
+          fallback-build-base: 'false'
+          comment-on-pr: 'false'
+          summary: 'true'
+
+      - name: Verify Cargo Binary Size Outputs
+        run: |
+          test "${{ steps.cargo_size.outputs.count }}" = "1"
+          test "${{ steps.cargo_size.outputs.bytes }}" -gt 0
+          test -n "${{ steps.cargo_size.outputs.human-size }}"
+          test "${{ fromJSON(steps.cargo_size.outputs.sizes)['sample-crate'].bytes }}" -gt 0
+
+  test-cargo-gungraun:
+    name: Test Cargo Gungraun
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Unit Tests
+        run: python3 -m unittest cargo-gungraun/test_gungraun.py
+
+      - name: Run Cargo Gungraun Action
+        id: gungraun
+        uses: ./cargo-gungraun
+        with:
+          working-directory: fixtures/sample-gungraun
+          bench: sample_gungraun
+          cache-baseline: 'false'
+          fallback-build-base: 'false'
+          comment-on-pr: 'false'
+          upload-artifact: 'false'
+          summary: 'true'
+
+      - name: Verify Cargo Gungraun Outputs
+        run: |
+          test "${{ steps.gungraun.outputs.count }}" = "1"
+          test "${{ fromJSON(steps.gungraun.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0
+
   ci-gate:
     name: CI Gate
     needs:
@@ -187,6 +241,8 @@ jobs:
       - test-binary-size
       - test-cargo-semver-checks
       - test-cargo-bench
+      - test-cargo-binary-size
+      - test-cargo-gungraun
     if: always()
     runs-on: ubuntu-latest
     steps:

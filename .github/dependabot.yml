@@ -79,3 +79,23 @@ updates:
     commit-message:
       prefix: "ci(cargo-bench)"
     open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/cargo-binary-size"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(cargo-binary-size)"
+    open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/cargo-gungraun"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(cargo-gungraun)"
+    open-pull-requests-limit: 10
