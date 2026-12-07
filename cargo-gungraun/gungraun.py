@@ -351,6 +351,21 @@ def format_report(
             lines.append("")
             lines.append("</details>")
 
+    if head_results and all(info.get("ir") == 0 for info in head_results.values()):
+        lines.extend(
+            [
+                "",
+                "> [!WARNING]",
+                "> All benchmarks recorded `0` instructions (`Ir`). This usually happens when `[profile.release]` enables `strip = true` (which `[profile.bench]` inherits), stripping the symbols Gungraun/Callgrind needs to measure benchmark functions. Ensure `[profile.bench]` is configured in your root `Cargo.toml`:",
+                ">",
+                "> ```toml",
+                "> [profile.bench]",
+                "> debug = true",
+                '> strip = "none"',
+                "> ```",
+            ]
+        )
+
     return "\n".join(lines) + "\n", counts
 
 

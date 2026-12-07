@@ -148,6 +148,38 @@ class TestGungraun(unittest.TestCase):
         self.assertIn("<summary>Per-benchmark results (6 benchmarks)</summary>", md_no_base)
         self.assertIn("</details>", md_no_base)
 
+    def test_format_report_warns_when_all_ir_zero(self) -> None:
+        all_zero = {
+            "g/a": {"ir": 0, "cycles": 0},
+            "g/b": {"ir": 0, "cycles": None},
+        }
+        md_no_base, _ = gungraun.format_report(all_zero, None, marker="<!-- cargo-gungraun -->")
+        self.assertIn("> [!WARNING]", md_no_base)
+        self.assertIn("[profile.bench]", md_no_base)
+        self.assertIn('strip = "none"', md_no_base)
+        self.assertLess(md_no_base.index("| `g/b` | 0 |"), md_no_base.index("> [!WARNING]"))
+
+        baseline = {
+            "sha": "1234567890abcdef",
+            "branch": "main",
+            "benchmarks": {"g/a": {"ir": 0, "cycles": 0}},
+        }
+        md_with_base, _ = gungraun.format_report(
+            all_zero, baseline, marker="<!-- cargo-gungraun -->"
+        )
+        self.assertIn("> [!WARNING]", md_with_base)
+        self.assertIn("[profile.bench]", md_with_base)
+
+        mixed = {
+            "g/a": {"ir": 0, "cycles": 0},
+            "g/b": {"ir": 100, "cycles": 120},
+        }
+        md_mixed, _ = gungraun.format_report(mixed, None, marker="<!-- cargo-gungraun -->")
+        self.assertNotIn("> [!WARNING]", md_mixed)
+
+        md_empty, _ = gungraun.format_report({}, None, marker="<!-- cargo-gungraun -->")
+        self.assertNotIn("> [!WARNING]", md_empty)
+
     def test_has_gungraun_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
