@@ -28,7 +28,7 @@ inputs:
     required: false
     default: ''
   default-branch:
-    description: 'Branch name on which push events save a baseline (defaults to repository default branch or main)'
+    description: 'Default branch name used as fallback base ref when github.base_ref is unset (defaults to repository default branch or main)'
     required: false
     default: ''
   cache-prefix:
@@ -93,15 +93,15 @@ runs:
       run: |
         DEFAULT_BRANCH="${INPUT_DEFAULT_BRANCH:-${REPO_DEFAULT_BRANCH:-main}}"
         BASE_REF="${GITHUB_BASE_REF:-$DEFAULT_BRANCH}"
-        IS_DEFAULT_PUSH="false"
-        if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
-          IS_DEFAULT_PUSH="true"
+        IS_BRANCH_PUSH="false"
+        if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" == refs/heads/* ]]; then
+          IS_BRANCH_PUSH="true"
         fi
         {
           echo "default_branch=$DEFAULT_BRANCH"
           echo "base_ref=$BASE_REF"
           echo "base_sha=$PR_BASE_SHA"
-          echo "is_default_branch_push=$IS_DEFAULT_PUSH"
+          echo "is_branch_push=$IS_BRANCH_PUSH"
         } >> "$GITHUB_OUTPUT"
 
     - name: Setup Rust
@@ -171,6 +171,13 @@ runs:
           echo "source=none" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Save Base Branch Baseline Cache (Fallback)
+      if: inputs.cache-baseline == 'true' && github.event_name == 'pull_request' && steps.build_base.outputs.source == 'local-build'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-cargo-binary-size/baseline.json
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.base_ref }}-${{ steps.meta.outputs.base_sha }}
+
     - name: Build & Measure Current Branch
       id: measure
       shell: bash
@@ -201,7 +208,7 @@ runs:
           --write-summary "$WRITE_SUMMARY"
 
     - name: Save Baseline Cache
-      if: inputs.cache-baseline == 'true' && steps.meta.outputs.is_default_branch_push == 'true'
+      if: inputs.cache-baseline == 'true' && steps.meta.outputs.is_branch_push == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .ci-cargo-binary-size/baseline.json

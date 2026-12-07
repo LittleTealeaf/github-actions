@@ -127,7 +127,7 @@ jobs:
 ```
 
 ### `cargo-gungraun`
-All-in-one deterministic instruction-counting benchmark action powered by [Gungraun](https://github.com/gungraun/gungraun) (Valgrind/Callgrind). Installs Rust, Valgrind, and `gungraun-runner`, runs benchmarks with `--save-summary=json`, caches default-branch baselines via `actions/cache`, falls back to checking out and running the base branch locally on PRs when no cache exists (skipping comparison cleanly if the base branch cannot be benchmarked), writes a Job Summary, and posts a simple sticky PR comparison comment.
+All-in-one deterministic instruction-counting benchmark action powered by [Gungraun](https://github.com/gungraun/gungraun) (Valgrind/Callgrind). Installs Rust, Valgrind, and `gungraun-runner`, runs benchmarks with `--save-summary=json`, caches branch baselines (and PR fallback base runs) via `actions/cache`, falls back to checking out and running the base branch locally on PRs when no cache exists (skipping comparison cleanly if the base branch cannot be benchmarked), writes a Job Summary, and posts a simple sticky PR comparison comment.
 
 > **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
@@ -148,7 +148,7 @@ jobs:
 ```
 
 ### `cargo-binary-size`
-All-in-one Cargo binary size tracker. Sets up Rust, runs `cargo build --release --all` (auto-discovering all built `bin` and executable `example` targets from Cargo's JSON output), caches default-branch baselines via `actions/cache`, falls back to checking out and building the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
+All-in-one Cargo binary size tracker. Sets up Rust, runs `cargo build --release --all` (auto-discovering all built `bin` and executable `example` targets from Cargo's JSON output), caches branch baselines (and PR fallback base builds) via `actions/cache`, falls back to checking out and building the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
 
 > **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
