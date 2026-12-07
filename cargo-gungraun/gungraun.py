@@ -113,6 +113,31 @@ def load_baseline(path: Path) -> dict[str, Any] | None:
     return data
 
 
+_CARGO_TARGET_FLAGS = frozenset(
+    {
+        "--benches",
+        "--bench",
+        "--lib",
+        "--bin",
+        "--bins",
+        "--test",
+        "--tests",
+        "--example",
+        "--examples",
+        "--all-targets",
+    }
+)
+_CARGO_TARGET_FLAG_PREFIXES = ("--bench=", "--bin=", "--test=", "--example=")
+
+
+def _has_cargo_target_selection(parsed_cargo_args: list[str]) -> bool:
+    """Return True if parsed cargo_args already contains a target-selection flag."""
+    return any(
+        arg in _CARGO_TARGET_FLAGS or arg.startswith(_CARGO_TARGET_FLAG_PREFIXES)
+        for arg in parsed_cargo_args
+    )
+
+
 def run_gungraun_bench(
     working_dir: Path,
     target_dir: Path,
@@ -128,11 +153,15 @@ def run_gungraun_bench(
     if gungraun_dir.exists():
         shutil.rmtree(gungraun_dir)
 
+    parsed_cargo_args = shlex.split(cargo_args)
+
     cmd = ["cargo", "bench"]
     if bench.strip():
         cmd.extend(["--bench", bench.strip()])
-    if cargo_args.strip():
-        cmd.extend(shlex.split(cargo_args))
+    elif not _has_cargo_target_selection(parsed_cargo_args):
+        cmd.append("--benches")
+    if parsed_cargo_args:
+        cmd.extend(parsed_cargo_args)
 
     after_dd = ["--save-summary=json"]
     if bench_args.strip():

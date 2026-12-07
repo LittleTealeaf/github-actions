@@ -4,7 +4,7 @@ author: 'Thomas Kwashnak'
 
 inputs:
   bench:
-    description: 'Optional benchmark target name (--bench <name>)'
+    description: 'Optional benchmark target name (--bench <name>). When omitted and cargo-args does not select targets, --benches is passed automatically.'
     required: false
     default: ''
   toolchain:
@@ -32,7 +32,7 @@ inputs:
     required: false
     default: '.'
   cargo-args:
-    description: 'Additional arguments passed to cargo bench before --'
+    description: 'Additional arguments passed to cargo bench before -- (--benches is added automatically if neither bench nor a target selection flag is specified)'
     required: false
     default: ''
   bench-args:
