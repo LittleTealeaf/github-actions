@@ -231,6 +231,24 @@ jobs:
           test "${{ steps.gungraun.outputs.count }}" = "1"
           test "${{ fromJSON(steps.gungraun.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0
 
+      - name: Run Cargo Gungraun Action (Default --benches)
+        id: gungraun_default_benches
+        uses: ./cargo-gungraun
+        with:
+          working-directory: fixtures/sample-gungraun
+          setup-rust: 'false'
+          setup-gungraun: 'false'
+          cache-baseline: 'false'
+          fallback-build-base: 'false'
+          comment-on-pr: 'false'
+          upload-artifact: 'false'
+          summary: 'false'
+
+      - name: Verify Cargo Gungraun Default --benches Outputs
+        run: |
+          test "${{ steps.gungraun_default_benches.outputs.count }}" = "1"
+          test "${{ fromJSON(steps.gungraun_default_benches.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0
+
   ci-gate:
     name: CI Gate
     needs:
