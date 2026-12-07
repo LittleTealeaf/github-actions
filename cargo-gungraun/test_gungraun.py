@@ -121,6 +121,32 @@ class TestGungraun(unittest.TestCase):
         self.assertEqual(counts["improved"], 0)
         self.assertIn("| Benchmark | Instructions (Ir) |", md)
         self.assertIn("| `g/only` | 4,200 |", md)
+        self.assertNotIn("<details>", md)
+
+    def test_format_report_collapses_when_more_than_five(self) -> None:
+        head = {f"g/b{i}": {"ir": 1000 * i, "cycles": None} for i in range(1, 7)}
+        baseline = {
+            "sha": "1234567890abcdef",
+            "branch": "main",
+            "benchmarks": {f"g/b{i}": {"ir": 1100 * i, "cycles": None} for i in range(1, 7)},
+        }
+        md, counts = gungraun.format_report(
+            head, baseline, marker="<!-- cargo-gungraun -->", base_ref="main"
+        )
+        self.assertEqual(counts["improved"], 6)
+        self.assertIn("| Summary | Base (Ir) | PR (Ir) | Delta |", md)
+        self.assertIn("| **Total** (6 matched) | 23,100 | 21,000 | 🟢 -9.09% |", md)
+        self.assertIn("<details>", md)
+        self.assertIn("<summary>Per-benchmark results (6 benchmarks)</summary>", md)
+        self.assertIn("</details>", md)
+        self.assertLess(md.index("| **Total** (6 matched)"), md.index("<details>"))
+
+        md_no_base, _ = gungraun.format_report(head, None, marker="<!-- cargo-gungraun -->")
+        self.assertIn("| Summary | Instructions (Ir) |", md_no_base)
+        self.assertIn("| **Total** (6 benchmarks) | 21,000 |", md_no_base)
+        self.assertIn("<details>", md_no_base)
+        self.assertIn("<summary>Per-benchmark results (6 benchmarks)</summary>", md_no_base)
+        self.assertIn("</details>", md_no_base)
 
     def test_has_gungraun_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

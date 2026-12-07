@@ -187,6 +187,7 @@ def format_report(
     baseline_source: str = "none",
     threshold: float = 0.5,
     max_chars: int = 60000,
+    collapse_threshold: int = 5,
 ) -> tuple[str, dict[str, int]]:
     """Format a standardized, simple markdown report and return (markdown, counts)."""
     counts = {"improved": 0, "regressed": 0, "unchanged": 0, "new": 0, "removed": 0}
@@ -198,6 +199,9 @@ def format_report(
         base_benches: dict[str, dict[str, Any]] = baseline["benchmarks"]
         all_names = sorted(set(head_results.keys()) | set(base_benches.keys()))
         rows: list[tuple[str, str, str, str]] = []
+        matched_base_ir = 0
+        matched_head_ir = 0
+        matched_count = 0
 
         for name in all_names:
             in_head = name in head_results
@@ -205,6 +209,9 @@ def format_report(
             if in_head and in_base:
                 base_ir = int(base_benches[name]["ir"])
                 head_ir = int(head_results[name]["ir"])
+                matched_base_ir += base_ir
+                matched_head_ir += head_ir
+                matched_count += 1
                 delta_pct = ((head_ir - base_ir) / base_ir) * 100.0 if base_ir > 0 else 0.0
                 if delta_pct <= -threshold:
                     counts["improved"] += 1
@@ -247,13 +254,38 @@ def format_report(
 
         lines.append(" · ".join(meta_parts))
         lines.append("")
+
+        collapse = len(rows) > collapse_threshold
+        if collapse:
+            if matched_count > 0:
+                total_delta_pct = (
+                    ((matched_head_ir - matched_base_ir) / matched_base_ir) * 100.0
+                    if matched_base_ir > 0
+                    else 0.0
+                )
+                if total_delta_pct <= -threshold:
+                    total_delta_s = f"🟢 {total_delta_pct:+.2f}%"
+                elif total_delta_pct >= threshold:
+                    total_delta_s = f"🔴 {total_delta_pct:+.2f}%"
+                else:
+                    total_delta_s = f"{total_delta_pct:+.2f}%"
+                lines.append("| Summary | Base (Ir) | PR (Ir) | Delta |")
+                lines.append("| :--- | ---: | ---: | ---: |")
+                lines.append(
+                    f"| **Total** ({matched_count} matched) | {fmt_int(matched_base_ir)} | {fmt_int(matched_head_ir)} | {total_delta_s} |"
+                )
+                lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-benchmark results ({len(rows)} benchmarks)</summary>")
+            lines.append("")
+
         lines.append("| Benchmark | Base (Ir) | PR (Ir) | Delta |")
         lines.append("| :--- | ---: | ---: | ---: |")
 
         truncated = False
         for name, base_s, pr_s, delta_s in rows:
             row_line = f"| `{name}` | {base_s} | {pr_s} | {delta_s} |"
-            if sum(len(l) + 1 for l in lines) + len(row_line) + 120 > max_chars:
+            if sum(len(l) + 1 for l in lines) + len(row_line) + 160 > max_chars:
                 truncated = True
                 break
             lines.append(row_line)
@@ -263,7 +295,21 @@ def format_report(
         if truncated:
             lines.append("")
             lines.append("_Table truncated to fit GitHub comment size limits._")
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
     else:
+        collapse = len(head_results) > collapse_threshold
+        if collapse:
+            total_ir = sum(int(info["ir"]) for info in head_results.values() if info["ir"] is not None)
+            lines.append("| Summary | Instructions (Ir) |")
+            lines.append("| :--- | ---: |")
+            lines.append(f"| **Total** ({len(head_results)} benchmarks) | {fmt_int(total_ir)} |")
+            lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-benchmark results ({len(head_results)} benchmarks)</summary>")
+            lines.append("")
+
         lines.append("| Benchmark | Instructions (Ir) |")
         lines.append("| :--- | ---: |")
         if head_results:
@@ -271,6 +317,10 @@ def format_report(
                 lines.append(f"| `{name}` | {fmt_int(info['ir'])} |")
         else:
             lines.append("| _(no Gungraun summaries found)_ | - |")
+
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
 
     return "\n".join(lines) + "\n", counts
 

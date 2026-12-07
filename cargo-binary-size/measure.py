@@ -209,6 +209,7 @@ def format_report(
     target_label: str = "",
     base_ref: str = "main",
     baseline_source: str = "none",
+    collapse_threshold: int = 5,
 ) -> str:
     heading = f"### Binary Size ({target_label})" if target_label else "### Binary Size"
     lines: list[str] = [marker, heading, ""]
@@ -224,11 +225,10 @@ def format_report(
             meta += f" · Source: {baseline_source}"
         lines.append(meta)
         lines.append("")
-        lines.append("| Binary | Base | PR | Delta |")
-        lines.append("| :--- | ---: | ---: | ---: |")
 
         all_names = sorted(set(head_sizes.keys()) | set(base_bins.keys()))
         base_total = 0
+        row_lines: list[str] = []
         for name in all_names:
             in_head = name in head_sizes
             in_base = name in base_bins
@@ -236,28 +236,60 @@ def format_report(
                 b_bytes = int(base_bins[name]["bytes"])
                 h_bytes = int(head_sizes[name]["bytes"])
                 base_total += b_bytes
-                lines.append(
+                row_lines.append(
                     f"| `{name}` | {fmt_size(b_bytes)} | {fmt_size(h_bytes)} | {fmt_delta(h_bytes, b_bytes)} |"
                 )
             elif in_head:
                 h_bytes = int(head_sizes[name]["bytes"])
-                lines.append(f"| `{name}` | - | {fmt_size(h_bytes)} | new |")
+                row_lines.append(f"| `{name}` | - | {fmt_size(h_bytes)} | new |")
             else:
                 b_bytes = int(base_bins[name]["bytes"])
                 base_total += b_bytes
-                lines.append(f"| `{name}` | {fmt_size(b_bytes)} | - | removed |")
+                row_lines.append(f"| `{name}` | {fmt_size(b_bytes)} | - | removed |")
+
+        collapse = len(all_names) > collapse_threshold
+        if collapse:
+            lines.append("| Summary | Base | PR | Delta |")
+            lines.append("| :--- | ---: | ---: | ---: |")
+            lines.append(
+                f"| **Total** ({len(all_names)} binaries) | {fmt_size(base_total)} | {fmt_size(head_total)} | {fmt_delta(head_total, base_total)} |"
+            )
+            lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-binary breakdown ({len(all_names)} binaries)</summary>")
+            lines.append("")
+
+        lines.append("| Binary | Base | PR | Delta |")
+        lines.append("| :--- | ---: | ---: | ---: |")
+        lines.extend(row_lines)
 
         if len(all_names) > 1:
             lines.append(
                 f"| **Total** | {fmt_size(base_total)} | {fmt_size(head_total)} | {fmt_delta(head_total, base_total)} |"
             )
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
     else:
+        collapse = len(head_sizes) > collapse_threshold
+        if collapse:
+            lines.append("| Summary | Size |")
+            lines.append("| :--- | ---: |")
+            lines.append(f"| **Total** ({len(head_sizes)} binaries) | {fmt_size(head_total)} |")
+            lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-binary breakdown ({len(head_sizes)} binaries)</summary>")
+            lines.append("")
+
         lines.append("| Binary | Size |")
         lines.append("| :--- | ---: |")
         for name, info in head_sizes.items():
             lines.append(f"| `{name}` | {info['human_size']} |")
         if len(head_sizes) > 1:
             lines.append(f"| **Total** | {fmt_size(head_total)} |")
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
 
     return "\n".join(lines) + "\n"
 

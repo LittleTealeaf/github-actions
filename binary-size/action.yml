@@ -217,8 +217,19 @@ runs:
         if os.environ.get("WRITE_SUMMARY") == "true":
             summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
             if summary_path:
+                collapse = len(sizes_map) > 5
                 with open(summary_path, "a", encoding="utf-8") as f:
                     f.write("## Release Binary Size\n\n")
+                    if collapse:
+                        f.write("| Summary | Size |\n")
+                        f.write("| :--- | ---: |\n")
+                        f.write(
+                            f"| **Total** ({len(sizes_map)} binaries) | **{total_mb_str}** ({total_bytes} bytes) |\n\n"
+                        )
+                        f.write("<details>\n")
+                        f.write(
+                            f"<summary>Per-binary breakdown ({len(sizes_map)} binaries)</summary>\n\n"
+                        )
                     f.write("| Binary | Size |\n")
                     f.write("| :--- | ---: |\n")
                     for name, info in sizes_map.items():
@@ -229,6 +240,8 @@ runs:
                         f.write(
                             f"| **Total** | **{total_mb_str}** ({total_bytes} bytes) |\n"
                         )
+                    if collapse:
+                        f.write("\n</details>\n")
         PY
 
     - name: Save Baseline Size
@@ -306,42 +319,71 @@ runs:
 
           const heading = targetLabel ? `### Binary Size (${targetLabel})` : '### Binary Size';
           const lines = [MARKER, heading, ''];
+          const collapse = entries.length > 5;
 
           if (hasAnyBaseline) {
             const shortSha = (baseline.sha || '').slice(0, 7);
             const baseLabel = shortSha ? `\`${defaultBranch}\` (\`${shortSha}\`)` : `\`${defaultBranch}\``;
             lines.push(`Base: ${baseLabel}`, '');
-            lines.push('| Binary | Base | PR | Delta |');
-            lines.push('| :--- | ---: | ---: | ---: |');
 
             let matchedBaseTotal = 0;
             let allMatched = true;
+            const rowLines = [];
 
             for (const [name, info] of entries) {
               const baseBytes = getBaselineBytes(name);
               if (baseBytes !== null) {
                 matchedBaseTotal += baseBytes;
-                lines.push(
+                rowLines.push(
                   `| \`${name}\` | ${fmtSize(baseBytes)} | ${fmtSize(info.bytes)} | ${fmtDeltaCell(info.bytes, baseBytes)} |`
                 );
               } else {
                 allMatched = false;
-                lines.push(`| \`${name}\` | - | ${fmtSize(info.bytes)} | new |`);
+                rowLines.push(`| \`${name}\` | - | ${fmtSize(info.bytes)} | new |`);
               }
             }
 
+            const baseTotal =
+              allMatched
+                ? matchedBaseTotal
+                : typeof baseline.bytes === 'number'
+                  ? baseline.bytes
+                  : matchedBaseTotal;
+
+            if (collapse) {
+              lines.push('| Summary | Base | PR | Delta |');
+              lines.push('| :--- | ---: | ---: | ---: |');
+              lines.push(
+                `| **Total** (${entries.length} binaries) | ${fmtSize(baseTotal)} | ${fmtSize(totalBytes)} | ${fmtDeltaCell(totalBytes, baseTotal)} |`
+              );
+              lines.push('');
+              lines.push('<details>');
+              lines.push(`<summary>Per-binary breakdown (${entries.length} binaries)</summary>`);
+              lines.push('');
+            }
+
+            lines.push('| Binary | Base | PR | Delta |');
+            lines.push('| :--- | ---: | ---: | ---: |');
+            lines.push(...rowLines);
+
             if (entries.length > 1) {
-              const baseTotal =
-                allMatched
-                  ? matchedBaseTotal
-                  : typeof baseline.bytes === 'number'
-                    ? baseline.bytes
-                    : matchedBaseTotal;
               lines.push(
                 `| **Total** | ${fmtSize(baseTotal)} | ${fmtSize(totalBytes)} | ${fmtDeltaCell(totalBytes, baseTotal)} |`
               );
             }
+            if (collapse) {
+              lines.push('', '</details>');
+            }
           } else {
+            if (collapse) {
+              lines.push('| Summary | Size |');
+              lines.push('| :--- | ---: |');
+              lines.push(`| **Total** (${entries.length} binaries) | ${fmtSize(totalBytes)} |`);
+              lines.push('');
+              lines.push('<details>');
+              lines.push(`<summary>Per-binary breakdown (${entries.length} binaries)</summary>`);
+              lines.push('');
+            }
             lines.push('| Binary | Size |');
             lines.push('| :--- | ---: |');
             for (const [name, info] of entries) {
@@ -349,6 +391,9 @@ runs:
             }
             if (entries.length > 1) {
               lines.push(`| **Total** | ${fmtSize(totalBytes)} |`);
+            }
+            if (collapse) {
+              lines.push('', '</details>');
             }
           }
 

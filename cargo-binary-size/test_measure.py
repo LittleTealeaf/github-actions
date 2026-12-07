@@ -171,6 +171,34 @@ class TestMeasure(unittest.TestCase):
         self.assertIn("| `new-cli` | - | 512.0 KB | new |", md)
         self.assertIn("| `old-cli` | 256.0 KB | - | removed |", md)
         self.assertIn("| **Total** |", md)
+        self.assertNotIn("<details>", md)
+
+    def test_format_report_collapses_when_more_than_five(self) -> None:
+        head = {
+            f"bin-{i}": {"bytes": 1024 * i, "human_size": f"{i}.0 KB", "path": f"p{i}"}
+            for i in range(1, 7)
+        }
+        baseline = {
+            "sha": "abcdef1234567890",
+            "branch": "main",
+            "binaries": {f"bin-{i}": {"bytes": 1024 * i} for i in range(1, 7)},
+        }
+        md = measure.format_report(
+            head, baseline, marker="<!-- cargo-binary-size -->", base_ref="main"
+        )
+        self.assertIn("| Summary | Base | PR | Delta |", md)
+        self.assertIn("| **Total** (6 binaries) | 21.0 KB | 21.0 KB | 0 B (0.00%) |", md)
+        self.assertIn("<details>", md)
+        self.assertIn("<summary>Per-binary breakdown (6 binaries)</summary>", md)
+        self.assertIn("</details>", md)
+        self.assertLess(md.index("| **Total** (6 binaries)"), md.index("<details>"))
+
+        md_no_base = measure.format_report(head, None, marker="<!-- cargo-binary-size -->")
+        self.assertIn("| Summary | Size |", md_no_base)
+        self.assertIn("| **Total** (6 binaries) | 21.0 KB |", md_no_base)
+        self.assertIn("<details>", md_no_base)
+        self.assertIn("<summary>Per-binary breakdown (6 binaries)</summary>", md_no_base)
+        self.assertIn("</details>", md_no_base)
 
 
 if __name__ == "__main__":
