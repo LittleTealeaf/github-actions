@@ -118,6 +118,8 @@ runs:
         GITHUB_REF: ${{ github.ref }}
         GITHUB_BASE_REF: ${{ github.base_ref }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        INPUT_RUNNER_VERSION: ${{ inputs.runner-version }}
+        WORK_DIR: ${{ inputs.working-directory }}
       run: |
         DEFAULT_BRANCH="${INPUT_DEFAULT_BRANCH:-${REPO_DEFAULT_BRANCH:-main}}"
         BASE_REF="${GITHUB_BASE_REF:-$DEFAULT_BRANCH}"
@@ -125,11 +127,16 @@ runs:
         if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
           IS_DEFAULT_PUSH="true"
         fi
+        RUNNER_VERSION="$INPUT_RUNNER_VERSION"
+        if [ "$RUNNER_VERSION" = "auto" ]; then
+          RUNNER_VERSION="$(python3 "${{ github.action_path }}/gungraun.py" detect-runner-version --working-dir "$WORK_DIR")"
+        fi
         {
           echo "default_branch=$DEFAULT_BRANCH"
           echo "base_ref=$BASE_REF"
           echo "base_sha=$PR_BASE_SHA"
           echo "is_default_branch_push=$IS_DEFAULT_PUSH"
+          echo "runner_version=$RUNNER_VERSION"
         } >> "$GITHUB_OUTPUT"
 
     - name: Setup Rust
@@ -143,7 +150,8 @@ runs:
       if: inputs.setup-gungraun == 'true'
       uses: gungraun/setup-gungraun@62591572561bb2f4ed2ae300b8a8bea99ea8ddaf # v1.1.3
       with:
-        runner-version: ${{ inputs.runner-version }}
+        runner-version: ${{ steps.meta.outputs.runner_version }}
+        github-token: ${{ inputs.token }}
 
     - name: Restore Baseline Cache
       if: inputs.cache-baseline == 'true' && github.event_name == 'pull_request'

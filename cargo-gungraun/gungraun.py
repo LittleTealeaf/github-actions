@@ -6,12 +6,29 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def detect_runner_version(working_dir: Path) -> str:
+    """Detect gungraun-runner version from Cargo.lock in working_dir (or return 'auto')."""
+    lock_path = working_dir / "Cargo.lock"
+    if lock_path.is_file():
+        try:
+            content = lock_path.read_text(encoding="utf-8")
+        except OSError:
+            content = ""
+        for pkg_name in ("gungraun-runner", "gungraun"):
+            pattern = rf'name\s*=\s*"{re.escape(pkg_name)}"\s*\n\s*version\s*=\s*"([^"]+)"'
+            match = re.search(pattern, content)
+            if match:
+                return f"v{match.group(1)}"
+    return "auto"
 
 
 def fmt_int(value: int | None) -> str:
@@ -356,6 +373,10 @@ def cmd_run(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Cargo Gungraun benchmark runner and formatter")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    p_detect = subparsers.add_parser("detect-runner-version")
+    p_detect.add_argument("--working-dir", default=".")
+    p_detect.set_defaults(func=lambda a: print(detect_runner_version(Path(a.working_dir))))
 
     p_base = subparsers.add_parser("run-base")
     p_base.add_argument("--working-dir", default=".")

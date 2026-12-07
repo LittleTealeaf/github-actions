@@ -130,6 +130,16 @@ class TestGungraun(unittest.TestCase):
             )
             self.assertTrue(gungraun.has_gungraun_dependency(root))
 
+    def test_detect_runner_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(gungraun.detect_runner_version(root), "auto")
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "gungraun-runner"\nversion = "0.20.1"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(gungraun.detect_runner_version(root), "v0.20.1")
+
 
 if __name__ == "__main__":
     unittest.main()
