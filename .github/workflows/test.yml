@@ -231,7 +231,7 @@ jobs:
           test "${{ steps.gungraun.outputs.count }}" = "1"
           test "${{ fromJSON(steps.gungraun.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0
 
-      - name: Run Cargo Gungraun Action (Default --benches)
+      - name: Run Cargo Gungraun Action (Default All Benches)
         id: gungraun_default_benches
         uses: ./cargo-gungraun
         with:
@@ -244,7 +244,7 @@ jobs:
           upload-artifact: 'false'
           summary: 'false'
 
-      - name: Verify Cargo Gungraun Default --benches Outputs
+      - name: Verify Cargo Gungraun Default All Benches Outputs
         run: |
           test "${{ steps.gungraun_default_benches.outputs.count }}" = "1"
           test "${{ fromJSON(steps.gungraun_default_benches.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0

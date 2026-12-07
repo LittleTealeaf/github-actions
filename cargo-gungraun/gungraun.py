@@ -159,7 +159,7 @@ def run_gungraun_bench(
     if bench.strip():
         cmd.extend(["--bench", bench.strip()])
     elif not _has_cargo_target_selection(parsed_cargo_args):
-        cmd.append("--benches")
+        cmd.extend(["--bench", "*"])
     if parsed_cargo_args:
         cmd.extend(parsed_cargo_args)
 
@@ -171,7 +171,7 @@ def run_gungraun_bench(
     env = os.environ.copy()
     env["CARGO_TARGET_DIR"] = str(target_dir)
 
-    print(f"Running: {' '.join(cmd)} (cwd={working_dir})", flush=True)
+    print(f"Running: {shlex.join(cmd)} (cwd={working_dir})", flush=True)
     proc = subprocess.Popen(
         cmd,
         cwd=str(working_dir),

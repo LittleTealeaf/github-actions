@@ -171,12 +171,12 @@ class TestGungraun(unittest.TestCase):
     def test_run_gungraun_bench_cmd_construction(self) -> None:
         cases = [
             (
-                "defaults to --benches when bench and cargo_args are empty",
+                "defaults to --bench * when bench and cargo_args are empty",
                 {"bench": "", "cargo_args": "", "bench_args": ""},
-                ["cargo", "bench", "--benches", "--", "--save-summary=json"],
+                ["cargo", "bench", "--bench", "*", "--", "--save-summary=json"],
             ),
             (
-                "adds --benches when cargo_args has non-target flags",
+                "adds --bench * when cargo_args has non-target flags",
                 {
                     "bench": "   ",
                     "cargo_args": "--features foo --workspace",
@@ -185,7 +185,8 @@ class TestGungraun(unittest.TestCase):
                 [
                     "cargo",
                     "bench",
-                    "--benches",
+                    "--bench",
+                    "*",
                     "--features",
                     "foo",
                     "--workspace",
@@ -209,7 +210,7 @@ class TestGungraun(unittest.TestCase):
                 ],
             ),
             (
-                "does not duplicate --benches when already in cargo_args",
+                "respects explicit --benches when already in cargo_args",
                 {"bench": "", "cargo_args": "--benches --features foo", "bench_args": ""},
                 [
                     "cargo",
@@ -237,6 +238,7 @@ class TestGungraun(unittest.TestCase):
 
     def test_run_gungraun_bench_respects_existing_target_flags(self) -> None:
         target_flag_cases = [
+            "--benches",
             "--bench my_bench",
             "--bench=my_bench",
             "--lib",
@@ -263,7 +265,7 @@ class TestGungraun(unittest.TestCase):
                 with mock.patch("gungraun.subprocess.Popen", return_value=fake_proc) as popen:
                     gungraun.run_gungraun_bench(root, target, cargo_args=cargo_args)
                     cmd = popen.call_args.args[0]
-                    self.assertNotIn("--benches", cmd)
+                    self.assertNotIn("*", cmd)
                     self.assertEqual(cmd[:2], ["cargo", "bench"])
                     self.assertEqual(cmd[-2:], ["--", "--save-summary=json"])
 
