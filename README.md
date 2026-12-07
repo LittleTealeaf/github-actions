@@ -126,6 +126,48 @@ jobs:
           artifact-name: 'criterion-report'
 ```
 
+### `cargo-gungraun`
+All-in-one deterministic instruction-counting benchmark action powered by [Gungraun](https://github.com/gungraun/gungraun) (Valgrind/Callgrind). Installs Rust, Valgrind, and `gungraun-runner`, runs benchmarks with `--save-summary=json`, caches default-branch baselines via `actions/cache`, falls back to checking out and running the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
+
+> **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
+
+```yaml
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Gungraun Benchmarks
+        uses: LittleTealeaf/github-actions/cargo-gungraun@v1
+        with:
+          bench: 'my_bench'
+          threshold: '0.5'
+```
+
+### `cargo-binary-size`
+All-in-one Cargo binary size tracker. Sets up Rust, runs `cargo build --release --all` (auto-discovering all built binaries from Cargo's JSON output), caches default-branch baselines via `actions/cache`, falls back to checking out and building the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
+
+> **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
+
+```yaml
+jobs:
+  binary-size:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Track Cargo Binary Sizes
+        uses: LittleTealeaf/github-actions/cargo-binary-size@v1
+        with:
+          cargo-args: '--release --all'
+          target-label: 'linux-x86_64'
+```
+
 ### `binary-size`
 Language-agnostic release binary size tracker. Measures one or more built binaries (supporting explicit paths, glob patterns including `**`, and optional `name=path` labels), caches the default branch baseline via `actions/cache`, writes a size table to the Job Summary, and posts or updates a sticky PR comment with per-binary and total byte/KB/% deltas.
 

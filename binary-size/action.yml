@@ -258,20 +258,24 @@ runs:
           const totalBytes = Number(process.env.TOTAL_BYTES);
           const targetLabel = process.env.TARGET_LABEL;
           const defaultBranch = process.env.DEFAULT_BRANCH || 'main';
-          const formatLabel = (name) => (targetLabel ? `\`${name}\` (${targetLabel})` : `\`${name}\``);
 
-          const fmtMB = (b) => `${(b / 1048576).toFixed(2)} MB`;
-          const fmtDelta = (d) => {
-            const sign = d > 0 ? '+' : d < 0 ? '-' : '';
-            const abs = Math.abs(d);
-            const kb = (abs / 1024).toFixed(1);
-            return `${sign}${kb} KB (${sign}${abs} B)`;
+          const fmtSize = (b) => {
+            const abs = Math.abs(b);
+            if (abs >= 1048576) return `${(b / 1048576).toFixed(2)} MB`;
+            if (abs >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+            return `${b} B`;
           };
           const fmtDeltaCell = (current, base) => {
             const diff = current - base;
+            if (diff === 0) return '0 B (0.00%)';
+            const sign = diff > 0 ? '+' : '-';
+            const abs = Math.abs(diff);
+            let mag;
+            if (abs >= 1048576) mag = `${(abs / 1048576).toFixed(2)} MB`;
+            else if (abs >= 1024) mag = `${(abs / 1024).toFixed(1)} KB`;
+            else mag = `${abs} B`;
             const pct = base > 0 ? ((diff / base) * 100).toFixed(2) : '0.00';
-            const icon = diff > 0 ? '🔺' : diff < 0 ? '🔽' : '➖';
-            return `${icon} ${fmtDelta(diff)} (${diff > 0 ? '+' : ''}${pct}%)`;
+            return `${sign}${mag} (${diff > 0 ? '+' : ''}${pct}%)`;
           };
 
           let baseline = null;
@@ -300,13 +304,16 @@ runs:
             (entries.some(([name]) => getBaselineBytes(name) !== null) ||
               (baseline.binaries && Object.keys(baseline.binaries).length > 0));
 
-          let rows;
+          const heading = targetLabel ? `### Binary Size (${targetLabel})` : '### Binary Size';
+          const lines = [MARKER, heading, ''];
+
           if (hasAnyBaseline) {
-            const shortSha = (baseline.sha || '').slice(0, 7) || defaultBranch;
-            rows = [
-              `| Binary | \`${defaultBranch}\` (\`${shortSha}\`) | PR | Delta |`,
-              '| :--- | ---: | ---: | ---: |',
-            ];
+            const shortSha = (baseline.sha || '').slice(0, 7);
+            const baseLabel = shortSha ? `\`${defaultBranch}\` (\`${shortSha}\`)` : `\`${defaultBranch}\``;
+            lines.push(`Base: ${baseLabel}`, '');
+            lines.push('| Binary | Base | PR | Delta |');
+            lines.push('| :--- | ---: | ---: | ---: |');
+
             let matchedBaseTotal = 0;
             let allMatched = true;
 
@@ -314,14 +321,12 @@ runs:
               const baseBytes = getBaselineBytes(name);
               if (baseBytes !== null) {
                 matchedBaseTotal += baseBytes;
-                rows.push(
-                  `| ${formatLabel(name)} | ${fmtMB(baseBytes)} | **${fmtMB(info.bytes)}** | ${fmtDeltaCell(info.bytes, baseBytes)} |`
+                lines.push(
+                  `| \`${name}\` | ${fmtSize(baseBytes)} | ${fmtSize(info.bytes)} | ${fmtDeltaCell(info.bytes, baseBytes)} |`
                 );
               } else {
                 allMatched = false;
-                rows.push(
-                  `| ${formatLabel(name)} | _New_ | **${fmtMB(info.bytes)}** | 🆕 |`
-                );
+                lines.push(`| \`${name}\` | - | ${fmtSize(info.bytes)} | new |`);
               }
             }
 
@@ -332,33 +337,22 @@ runs:
                   : typeof baseline.bytes === 'number'
                     ? baseline.bytes
                     : matchedBaseTotal;
-              rows.push(
-                `| **Total** | ${fmtMB(baseTotal)} | **${fmtMB(totalBytes)}** | ${fmtDeltaCell(totalBytes, baseTotal)} |`
+              lines.push(
+                `| **Total** | ${fmtSize(baseTotal)} | ${fmtSize(totalBytes)} | ${fmtDeltaCell(totalBytes, baseTotal)} |`
               );
             }
           } else {
-            rows = [
-              '| Binary | PR Size | Baseline |',
-              '| :--- | ---: | :--- |',
-            ];
+            lines.push('| Binary | Size |');
+            lines.push('| :--- | ---: |');
             for (const [name, info] of entries) {
-              rows.push(
-                `| ${formatLabel(name)} | **${fmtMB(info.bytes)}** (${info.bytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`
-              );
+              lines.push(`| \`${name}\` | ${fmtSize(info.bytes)} |`);
             }
             if (entries.length > 1) {
-              rows.push(
-                `| **Total** | **${fmtMB(totalBytes)}** (${totalBytes} bytes) | _No \`${defaultBranch}\` baseline cached yet_ |`
-              );
+              lines.push(`| **Total** | ${fmtSize(totalBytes)} |`);
             }
           }
 
-          const body = [
-            MARKER,
-            '### Release Binary Size Comparison',
-            '',
-            ...rows,
-          ].join('\n');
+          const body = lines.join('\n');
 
           try {
             const comments = await github.paginate(github.rest.issues.listComments, {

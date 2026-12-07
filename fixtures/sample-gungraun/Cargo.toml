@@ -1,0 +1,12 @@
+[package]
+name = "sample-gungraun"
+version = "0.1.0"
+edition = "2021"
+
+[dev-dependencies]
+gungraun = "0.20"
+
+[[bench]]
+name = "sample_gungraun"
+harness = false
+test = false
