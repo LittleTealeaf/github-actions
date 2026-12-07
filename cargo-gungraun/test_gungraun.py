@@ -1,8 +1,10 @@
+import argparse
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gungraun  # noqa: E402
@@ -139,6 +141,53 @@ class TestGungraun(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(gungraun.detect_runner_version(root), "v0.20.1")
+
+    def test_run_gungraun_bench_allow_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            fake_proc = mock.MagicMock()
+            fake_proc.stdout = iter(["error: no bench target named `new_bench`\n"])
+            fake_proc.wait.return_value = 101
+
+            with mock.patch("gungraun.subprocess.Popen", return_value=fake_proc):
+                self.assertEqual(
+                    gungraun.run_gungraun_bench(
+                        root, target, bench="new_bench", allow_failure=True
+                    ),
+                    {},
+                )
+                with self.assertRaises(SystemExit) as ctx:
+                    gungraun.run_gungraun_bench(
+                        root, target, bench="new_bench", allow_failure=False
+                    )
+                self.assertEqual(ctx.exception.code, 101)
+
+    def test_cmd_run_base_skips_baseline_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "a"\n[dev-dependencies]\ngungraun = "0.20"\n',
+                encoding="utf-8",
+            )
+            out_path = root / "out" / "baseline.json"
+            fake_proc = mock.MagicMock()
+            fake_proc.stdout = iter(["error: failed to compile\n"])
+            fake_proc.wait.return_value = 101
+
+            args = argparse.Namespace(
+                working_dir=str(root),
+                target_dir=str(root / "target"),
+                bench="new_bench",
+                cargo_args="",
+                bench_args="",
+                output=str(out_path),
+                sha="abcdef1234567",
+                branch="main",
+            )
+            with mock.patch("gungraun.subprocess.Popen", return_value=fake_proc):
+                gungraun.cmd_run_base(args)
+            self.assertFalse(out_path.exists())
 
 
 if __name__ == "__main__":

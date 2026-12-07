@@ -1,5 +1,5 @@
 name: 'Cargo Binary Size'
-description: 'Builds Cargo release binaries, measures sizes, compares against cached or locally-built base branch baseline on PRs, and posts a simple sticky PR comment'
+description: 'Builds Cargo release binaries and examples, measures sizes, compares against cached or locally-built base branch baseline on PRs, and posts a simple sticky PR comment'
 author: 'Thomas Kwashnak'
 
 inputs:
@@ -20,7 +20,7 @@ inputs:
     required: false
     default: '.'
   cargo-args:
-    description: 'Arguments passed to cargo build'
+    description: 'Arguments passed to cargo build (e.g. --release --all or --release --examples)'
     required: false
     default: '--release --all'
   target-label:

@@ -121,6 +121,7 @@ def run_gungraun_bench(
     cargo_args: str = "",
     bench_args: str = "",
     output_log: Path | None = None,
+    allow_failure: bool = False,
 ) -> dict[str, dict[str, int | None]]:
     """Run `cargo bench ... -- --save-summary=json` and return parsed benchmark metrics."""
     gungraun_dir = target_dir / "gungraun"
@@ -164,6 +165,13 @@ def run_gungraun_bench(
         output_log.write_text("".join(captured_lines), encoding="utf-8")
 
     if returncode != 0:
+        if allow_failure:
+            print(
+                f"::warning::Base branch cargo bench failed with exit code {returncode}; "
+                "skipping baseline comparison.",
+                flush=True,
+            )
+            return {}
         print(f"Error: cargo bench failed with exit code {returncode}", file=sys.stderr)
         sys.exit(returncode)
 
@@ -289,6 +297,7 @@ def cmd_run_base(args: argparse.Namespace) -> None:
         bench=args.bench,
         cargo_args=args.cargo_args,
         bench_args=args.bench_args,
+        allow_failure=True,
     )
     if not results:
         print("Base run produced no Gungraun summaries; skipping baseline creation.", flush=True)
