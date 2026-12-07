@@ -1,0 +1,16 @@
+name: Auto-Merge
+
+on:
+  pull_request_target: {}
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/dependabot-auto-merge.yml
+    with:
+      merge-method: 'squash'
+      allow-major: false

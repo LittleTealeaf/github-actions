@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # Daily release check (00:00 UTC) to batch Dependabot auto-merges into a single release
+    - cron: '0 0 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -17,6 +20,14 @@ jobs:
   release:
     name: Create SemVer Release
     runs-on: ubuntu-latest
+    # Run on schedule/manual dispatch, or immediately on non-Dependabot pushes to main.
+    # Dependabot bumps on push are skipped here and batched into the daily scheduled release.
+    if: >-
+      github.event_name != 'push' || (
+        github.actor != 'dependabot[bot]' &&
+        github.event.head_commit.author.name != 'dependabot[bot]' &&
+        !(startsWith(github.event.head_commit.message, 'Merge pull request #') && contains(github.event.head_commit.message, '/dependabot/'))
+      )
     steps:
       - name: Checkout Repository (Full History)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
