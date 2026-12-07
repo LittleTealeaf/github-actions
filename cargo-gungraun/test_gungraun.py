@@ -1,8 +1,10 @@
+import argparse
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gungraun  # noqa: E402
@@ -119,6 +121,32 @@ class TestGungraun(unittest.TestCase):
         self.assertEqual(counts["improved"], 0)
         self.assertIn("| Benchmark | Instructions (Ir) |", md)
         self.assertIn("| `g/only` | 4,200 |", md)
+        self.assertNotIn("<details>", md)
+
+    def test_format_report_collapses_when_more_than_five(self) -> None:
+        head = {f"g/b{i}": {"ir": 1000 * i, "cycles": None} for i in range(1, 7)}
+        baseline = {
+            "sha": "1234567890abcdef",
+            "branch": "main",
+            "benchmarks": {f"g/b{i}": {"ir": 1100 * i, "cycles": None} for i in range(1, 7)},
+        }
+        md, counts = gungraun.format_report(
+            head, baseline, marker="<!-- cargo-gungraun -->", base_ref="main"
+        )
+        self.assertEqual(counts["improved"], 6)
+        self.assertIn("| Summary | Base (Ir) | PR (Ir) | Delta |", md)
+        self.assertIn("| **Total** (6 matched) | 23,100 | 21,000 | 🟢 -9.09% |", md)
+        self.assertIn("<details>", md)
+        self.assertIn("<summary>Per-benchmark results (6 benchmarks)</summary>", md)
+        self.assertIn("</details>", md)
+        self.assertLess(md.index("| **Total** (6 matched)"), md.index("<details>"))
+
+        md_no_base, _ = gungraun.format_report(head, None, marker="<!-- cargo-gungraun -->")
+        self.assertIn("| Summary | Instructions (Ir) |", md_no_base)
+        self.assertIn("| **Total** (6 benchmarks) | 21,000 |", md_no_base)
+        self.assertIn("<details>", md_no_base)
+        self.assertIn("<summary>Per-benchmark results (6 benchmarks)</summary>", md_no_base)
+        self.assertIn("</details>", md_no_base)
 
     def test_has_gungraun_dependency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,6 +167,53 @@ class TestGungraun(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(gungraun.detect_runner_version(root), "v0.20.1")
+
+    def test_run_gungraun_bench_allow_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            fake_proc = mock.MagicMock()
+            fake_proc.stdout = iter(["error: no bench target named `new_bench`\n"])
+            fake_proc.wait.return_value = 101
+
+            with mock.patch("gungraun.subprocess.Popen", return_value=fake_proc):
+                self.assertEqual(
+                    gungraun.run_gungraun_bench(
+                        root, target, bench="new_bench", allow_failure=True
+                    ),
+                    {},
+                )
+                with self.assertRaises(SystemExit) as ctx:
+                    gungraun.run_gungraun_bench(
+                        root, target, bench="new_bench", allow_failure=False
+                    )
+                self.assertEqual(ctx.exception.code, 101)
+
+    def test_cmd_run_base_skips_baseline_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "a"\n[dev-dependencies]\ngungraun = "0.20"\n',
+                encoding="utf-8",
+            )
+            out_path = root / "out" / "baseline.json"
+            fake_proc = mock.MagicMock()
+            fake_proc.stdout = iter(["error: failed to compile\n"])
+            fake_proc.wait.return_value = 101
+
+            args = argparse.Namespace(
+                working_dir=str(root),
+                target_dir=str(root / "target"),
+                bench="new_bench",
+                cargo_args="",
+                bench_args="",
+                output=str(out_path),
+                sha="abcdef1234567",
+                branch="main",
+            )
+            with mock.patch("gungraun.subprocess.Popen", return_value=fake_proc):
+                gungraun.cmd_run_base(args)
+            self.assertFalse(out_path.exists())
 
 
 if __name__ == "__main__":

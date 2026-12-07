@@ -39,13 +39,109 @@ def fmt_delta(current: int, base: int) -> str:
     return f"{sign}{mag} ({pct:+.2f}%)"
 
 
+def _extract_package_name(pkg_id: str) -> str:
+    """Extract package name from a Cargo package_id (handles v1 and v2 formats)."""
+    if "#" in pkg_id:
+        tail = pkg_id.rsplit("#", 1)[1]
+        return tail.split("@", 1)[0]
+    if " " in pkg_id:
+        return pkg_id.split(" ", 1)[0]
+    return ""
+
+
+def discover_artifacts_from_messages(lines: list[str] | Any) -> list[dict[str, Any]]:
+    """Parse Cargo JSON messages and return executable `bin` and `example` targets."""
+    discovered: list[dict[str, Any]] = []
+    seen_paths: set[Path] = set()
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        if msg.get("reason") != "compiler-artifact":
+            continue
+        executable = msg.get("executable")
+        if not executable:
+            continue
+        profile = msg.get("profile") or {}
+        if profile.get("test"):
+            continue
+        target = msg.get("target") or {}
+        kinds = target.get("kind") or []
+        if "bin" in kinds:
+            target_kind = "bin"
+        elif "example" in kinds:
+            target_kind = "example"
+        else:
+            continue
+
+        exe_path = Path(executable)
+        if not exe_path.is_file():
+            continue
+        resolved = exe_path.resolve()
+        if resolved in seen_paths:
+            continue
+        seen_paths.add(resolved)
+
+        pkg_name = _extract_package_name(str(msg.get("package_id") or ""))
+        discovered.append(
+            {
+                "name": str(target.get("name") or exe_path.name),
+                "package": pkg_name,
+                "kind": target_kind,
+                "path": exe_path,
+            }
+        )
+
+    return discovered
+
+
+def measure_discovered_binaries(discovered: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Measure discovered executables and assign unambiguous display names."""
+    packages_by_name: dict[str, set[str]] = {}
+    for item in discovered:
+        packages_by_name.setdefault(item["name"], set()).add(item.get("package", ""))
+
+    # Pass 1: disambiguate identical target names across different packages.
+    preliminary: list[tuple[str, dict[str, Any]]] = []
+    for item in discovered:
+        name = item["name"]
+        pkg = item.get("package", "")
+        if len(packages_by_name[name]) > 1 and pkg:
+            display_name = f"{pkg}/{name}"
+        else:
+            display_name = name
+        preliminary.append((display_name, item))
+
+    # Pass 2: disambiguate remaining collisions (e.g. a bin and an example with the same name).
+    prelim_counts = Counter(display_name for display_name, _ in preliminary)
+    sizes: dict[str, dict[str, Any]] = {}
+    for display_name, item in preliminary:
+        if prelim_counts[display_name] > 1 and item.get("kind"):
+            display_name = f"{display_name} ({item['kind']})"
+        size_bytes = item["path"].stat().st_size
+        sizes[display_name] = {
+            "bytes": size_bytes,
+            "human_size": fmt_size(size_bytes),
+            "path": str(item["path"]),
+        }
+
+    return dict(sorted(sizes.items()))
+
+
 def build_and_discover_binaries(
     working_dir: Path,
     cargo_args: str,
     target_dir: str | None = None,
     allow_empty: bool = False,
+    allow_failure: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Run `cargo build` with JSON output and return measured binary sizes."""
+    """Run `cargo build` with JSON output and return measured binary/example sizes."""
     cmd = ["cargo", "build"]
     if cargo_args.strip():
         cmd.extend(shlex.split(cargo_args))
@@ -65,83 +161,32 @@ def build_and_discover_binaries(
         text=True,
     )
 
-    discovered: list[dict[str, Any]] = []
-    seen_paths: set[Path] = set()
-
     assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.strip()
-        if not line or not line.startswith("{"):
-            continue
-        try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-        if msg.get("reason") != "compiler-artifact":
-            continue
-        executable = msg.get("executable")
-        if not executable:
-            continue
-        target = msg.get("target") or {}
-        kinds = target.get("kind") or []
-        if "bin" not in kinds:
-            continue
-
-        exe_path = Path(executable)
-        if not exe_path.is_file():
-            continue
-        resolved = exe_path.resolve()
-        if resolved in seen_paths:
-            continue
-        seen_paths.add(resolved)
-
-        pkg_id = str(msg.get("package_id") or "")
-        # Extract package name from package_id (handles both v1 and v2 formats)
-        pkg_name = ""
-        if "#" in pkg_id:
-            tail = pkg_id.rsplit("#", 1)[1]
-            pkg_name = tail.split("@", 1)[0]
-        elif " " in pkg_id:
-            pkg_name = pkg_id.split(" ", 1)[0]
-
-        discovered.append(
-            {
-                "name": str(target.get("name") or exe_path.name),
-                "package": pkg_name,
-                "path": exe_path,
-            }
-        )
+    discovered = discover_artifacts_from_messages(proc.stdout)
 
     returncode = proc.wait()
     if returncode != 0:
+        if allow_failure:
+            print(
+                f"::warning::Base branch cargo build failed with exit code {returncode}; "
+                "skipping baseline comparison.",
+                flush=True,
+            )
+            return {}
         print(f"Error: cargo build failed with exit code {returncode}", file=sys.stderr)
         sys.exit(returncode)
 
     if not discovered:
         if allow_empty:
-            print("No binary targets were produced by cargo build.", flush=True)
+            print("No binary or example targets were produced by cargo build.", flush=True)
             return {}
         print(
-            "Error: no binary targets were produced by cargo build",
+            "Error: no binary or example targets were produced by cargo build",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    name_counts = Counter(item["name"] for item in discovered)
-    sizes: dict[str, dict[str, Any]] = {}
-    for item in discovered:
-        display_name = item["name"]
-        if name_counts[display_name] > 1 and item["package"]:
-            display_name = f"{item['package']}/{display_name}"
-        size_bytes = item["path"].stat().st_size
-        sizes[display_name] = {
-            "bytes": size_bytes,
-            "human_size": fmt_size(size_bytes),
-            "path": str(item["path"]),
-        }
-
-    return dict(sorted(sizes.items()))
+    return measure_discovered_binaries(discovered)
 
 
 def load_baseline(path: Path) -> dict[str, Any] | None:
@@ -164,6 +209,7 @@ def format_report(
     target_label: str = "",
     base_ref: str = "main",
     baseline_source: str = "none",
+    collapse_threshold: int = 5,
 ) -> str:
     heading = f"### Binary Size ({target_label})" if target_label else "### Binary Size"
     lines: list[str] = [marker, heading, ""]
@@ -179,11 +225,10 @@ def format_report(
             meta += f" · Source: {baseline_source}"
         lines.append(meta)
         lines.append("")
-        lines.append("| Binary | Base | PR | Delta |")
-        lines.append("| :--- | ---: | ---: | ---: |")
 
         all_names = sorted(set(head_sizes.keys()) | set(base_bins.keys()))
         base_total = 0
+        row_lines: list[str] = []
         for name in all_names:
             in_head = name in head_sizes
             in_base = name in base_bins
@@ -191,28 +236,60 @@ def format_report(
                 b_bytes = int(base_bins[name]["bytes"])
                 h_bytes = int(head_sizes[name]["bytes"])
                 base_total += b_bytes
-                lines.append(
+                row_lines.append(
                     f"| `{name}` | {fmt_size(b_bytes)} | {fmt_size(h_bytes)} | {fmt_delta(h_bytes, b_bytes)} |"
                 )
             elif in_head:
                 h_bytes = int(head_sizes[name]["bytes"])
-                lines.append(f"| `{name}` | - | {fmt_size(h_bytes)} | new |")
+                row_lines.append(f"| `{name}` | - | {fmt_size(h_bytes)} | new |")
             else:
                 b_bytes = int(base_bins[name]["bytes"])
                 base_total += b_bytes
-                lines.append(f"| `{name}` | {fmt_size(b_bytes)} | - | removed |")
+                row_lines.append(f"| `{name}` | {fmt_size(b_bytes)} | - | removed |")
+
+        collapse = len(all_names) > collapse_threshold
+        if collapse:
+            lines.append("| Summary | Base | PR | Delta |")
+            lines.append("| :--- | ---: | ---: | ---: |")
+            lines.append(
+                f"| **Total** ({len(all_names)} binaries) | {fmt_size(base_total)} | {fmt_size(head_total)} | {fmt_delta(head_total, base_total)} |"
+            )
+            lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-binary breakdown ({len(all_names)} binaries)</summary>")
+            lines.append("")
+
+        lines.append("| Binary | Base | PR | Delta |")
+        lines.append("| :--- | ---: | ---: | ---: |")
+        lines.extend(row_lines)
 
         if len(all_names) > 1:
             lines.append(
                 f"| **Total** | {fmt_size(base_total)} | {fmt_size(head_total)} | {fmt_delta(head_total, base_total)} |"
             )
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
     else:
+        collapse = len(head_sizes) > collapse_threshold
+        if collapse:
+            lines.append("| Summary | Size |")
+            lines.append("| :--- | ---: |")
+            lines.append(f"| **Total** ({len(head_sizes)} binaries) | {fmt_size(head_total)} |")
+            lines.append("")
+            lines.append("<details>")
+            lines.append(f"<summary>Per-binary breakdown ({len(head_sizes)} binaries)</summary>")
+            lines.append("")
+
         lines.append("| Binary | Size |")
         lines.append("| :--- | ---: |")
         for name, info in head_sizes.items():
             lines.append(f"| `{name}` | {info['human_size']} |")
         if len(head_sizes) > 1:
             lines.append(f"| **Total** | {fmt_size(head_total)} |")
+        if collapse:
+            lines.append("")
+            lines.append("</details>")
 
     return "\n".join(lines) + "\n"
 
@@ -231,6 +308,7 @@ def cmd_build_base(args: argparse.Namespace) -> None:
         cargo_args=args.cargo_args,
         target_dir=args.target_dir or None,
         allow_empty=True,
+        allow_failure=True,
     )
     if not sizes:
         print("Base build produced no binaries; skipping baseline creation.", flush=True)
