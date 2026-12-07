@@ -176,3 +176,30 @@ jobs:
           smoke-test: 'true'
           upload-artifact: 'false'
           summary: 'true'
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - test-cargo-clippy
+      - test-cargo-test-coverage
+      - test-cargo-doc-pages
+      - test-uv-test-coverage
+      - test-binary-size
+      - test-cargo-semver-checks
+      - test-cargo-bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify All Required Jobs Passed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          python3 -c '
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          if bad:
+              print("Failed or cancelled job results:", bad)
+              sys.exit(1)
+          print("All required CI jobs passed or were cleanly skipped.")
+          '

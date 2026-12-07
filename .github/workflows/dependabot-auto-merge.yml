@@ -1,7 +1,6 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target: {}
   workflow_call:
     inputs:
       merge-method:
