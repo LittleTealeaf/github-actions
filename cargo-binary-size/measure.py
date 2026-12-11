@@ -134,6 +134,19 @@ def measure_discovered_binaries(discovered: list[dict[str, Any]]) -> dict[str, d
     return dict(sorted(sizes.items()))
 
 
+def parse_cargo_args_invocations(cargo_args: str) -> list[list[str]]:
+    """Parse newline-separated cargo build argument sets, ignoring blank lines and `#` comments."""
+    invocations: list[list[str]] = []
+    for raw_line in cargo_args.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        invocations.append(shlex.split(line))
+    if not invocations:
+        return [[]]
+    return invocations
+
+
 def build_and_discover_binaries(
     working_dir: Path,
     cargo_args: str,
@@ -141,42 +154,51 @@ def build_and_discover_binaries(
     allow_empty: bool = False,
     allow_failure: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Run `cargo build` with JSON output and return measured binary/example sizes."""
-    cmd = ["cargo", "build"]
-    if cargo_args.strip():
-        cmd.extend(shlex.split(cargo_args))
-    cmd.append("--message-format=json-render-diagnostics")
+    """Run one or more `cargo build` invocations with JSON output and return measured sizes."""
+    invocations = parse_cargo_args_invocations(cargo_args)
 
     env = os.environ.copy()
     if target_dir:
         env["CARGO_TARGET_DIR"] = target_dir
 
-    print(f"Running: {' '.join(cmd)} (cwd={working_dir})", flush=True)
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(working_dir),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=None,  # stream diagnostics directly to console
-        text=True,
-    )
+    all_discovered: list[dict[str, Any]] = []
+    seen_paths: set[Path] = set()
 
-    assert proc.stdout is not None
-    discovered = discover_artifacts_from_messages(proc.stdout)
+    for extra_args in invocations:
+        cmd = ["cargo", "build", *extra_args, "--message-format=json-render-diagnostics"]
+        print(f"Running: {' '.join(cmd)} (cwd={working_dir})", flush=True)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(working_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=None,  # stream diagnostics directly to console
+            text=True,
+        )
 
-    returncode = proc.wait()
-    if returncode != 0:
-        if allow_failure:
-            print(
-                f"::warning::Base branch cargo build failed with exit code {returncode}; "
-                "skipping baseline comparison.",
-                flush=True,
-            )
-            return {}
-        print(f"Error: cargo build failed with exit code {returncode}", file=sys.stderr)
-        sys.exit(returncode)
+        assert proc.stdout is not None
+        discovered = discover_artifacts_from_messages(proc.stdout)
 
-    if not discovered:
+        returncode = proc.wait()
+        if returncode != 0:
+            if allow_failure:
+                print(
+                    f"::warning::Base branch cargo build failed with exit code {returncode}; "
+                    "skipping baseline comparison.",
+                    flush=True,
+                )
+                return {}
+            print(f"Error: cargo build failed with exit code {returncode}", file=sys.stderr)
+            sys.exit(returncode)
+
+        for item in discovered:
+            resolved = item["path"].resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            all_discovered.append(item)
+
+    if not all_discovered:
         if allow_empty:
             print("No binary or example targets were produced by cargo build.", flush=True)
             return {}
@@ -186,7 +208,7 @@ def build_and_discover_binaries(
         )
         sys.exit(1)
 
-    return measure_discovered_binaries(discovered)
+    return measure_discovered_binaries(all_discovered)
 
 
 def load_baseline(path: Path) -> dict[str, Any] | None:

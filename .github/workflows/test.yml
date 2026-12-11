@@ -204,6 +204,29 @@ jobs:
           test -n "${{ steps.cargo_size.outputs.human-size }}"
           test "${{ fromJSON(steps.cargo_size.outputs.sizes)['sample-crate'].bytes }}" -gt 0
 
+      - name: Run Cargo Binary Size Action (Multiline cargo-args)
+        id: cargo_size_multi
+        uses: ./cargo-binary-size
+        with:
+          setup-rust: 'false'
+          working-directory: fixtures/sample-crate
+          cargo-args: |
+            # First invocation
+            --release --bins
+
+            # Second invocation (overlapping binary should be deduplicated)
+            --release --all
+          cache-baseline: 'false'
+          fallback-build-base: 'false'
+          comment-on-pr: 'false'
+          summary: 'false'
+
+      - name: Verify Multiline Cargo Binary Size Outputs
+        run: |
+          test "${{ steps.cargo_size_multi.outputs.count }}" = "1"
+          test "${{ steps.cargo_size_multi.outputs.bytes }}" -gt 0
+          test "${{ fromJSON(steps.cargo_size_multi.outputs.sizes)['sample-crate'].bytes }}" -gt 0
+
   test-cargo-gungraun:
     name: Test Cargo Gungraun
     runs-on: ubuntu-latest

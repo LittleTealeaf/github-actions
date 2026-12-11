@@ -114,6 +114,175 @@ class TestMeasure(unittest.TestCase):
                 {"pkg-a/cli (bin)", "pkg-a/cli (example)", "pkg-b/cli"},
             )
 
+    def test_parse_cargo_args_invocations(self) -> None:
+        self.assertEqual(measure.parse_cargo_args_invocations(""), [[]])
+        self.assertEqual(measure.parse_cargo_args_invocations("   \n  # comment only\n\n"), [[]])
+        self.assertEqual(
+            measure.parse_cargo_args_invocations("--release --all"),
+            [["--release", "--all"]],
+        )
+        multiline = """
+            # Release binaries
+            --release -p commander_tournament
+
+            # Example binaries with quoted feature list
+            --release -p commander_tournament_core --examples --features "a b"
+        """
+        self.assertEqual(
+            measure.parse_cargo_args_invocations(multiline),
+            [
+                ["--release", "-p", "commander_tournament"],
+                ["--release", "-p", "commander_tournament_core", "--examples", "--features", "a b"],
+            ],
+        )
+
+    def test_build_and_discover_binaries_multiple_invocations_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_bin = root / "app"
+            cli_bin = root / "cli"
+            cli_ex = root / "examples" / "cli"
+            demo_ex = root / "examples" / "demo"
+            cli_ex.parent.mkdir(parents=True)
+
+            app_bin.write_bytes(b"a" * 100)
+            cli_bin.write_bytes(b"b" * 150)
+            cli_ex.write_bytes(b"c" * 200)
+            demo_ex.write_bytes(b"d" * 250)
+
+            proc1 = mock.MagicMock()
+            proc1.stdout = iter(
+                [
+                    _artifact_line(name="app", kinds=["bin"], executable=str(app_bin)),
+                    _artifact_line(name="cli", kinds=["bin"], executable=str(cli_bin)),
+                ]
+            )
+            proc1.wait.return_value = 0
+
+            proc2 = mock.MagicMock()
+            proc2.stdout = iter(
+                [
+                    # Duplicate executable path from first invocation (via non-normalized path)
+                    _artifact_line(name="app", kinds=["bin"], executable=str(root / "." / "app")),
+                    # Same target name as bin from invocation 1, but kind=example
+                    _artifact_line(name="cli", kinds=["example"], executable=str(cli_ex)),
+                    _artifact_line(name="demo", kinds=["example"], executable=str(demo_ex)),
+                ]
+            )
+            proc2.wait.return_value = 0
+
+            cargo_args = "\n# Build bins\n--release -p pkg-a\n\n--release -p pkg-b --examples\n"
+            with mock.patch("measure.subprocess.Popen", side_effect=[proc1, proc2]) as popen_mock:
+                sizes = measure.build_and_discover_binaries(root, cargo_args)
+
+            self.assertEqual(popen_mock.call_count, 2)
+            self.assertEqual(
+                popen_mock.call_args_list[0].args[0],
+                ["cargo", "build", "--release", "-p", "pkg-a", "--message-format=json-render-diagnostics"],
+            )
+            self.assertEqual(
+                popen_mock.call_args_list[1].args[0],
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "-p",
+                    "pkg-b",
+                    "--examples",
+                    "--message-format=json-render-diagnostics",
+                ],
+            )
+            self.assertEqual(
+                set(sizes.keys()),
+                {"app", "cli (bin)", "cli (example)", "demo"},
+            )
+            self.assertEqual(sizes["app"]["bytes"], 100)
+            self.assertEqual(sizes["cli (bin)"]["bytes"], 150)
+            self.assertEqual(sizes["cli (example)"]["bytes"], 200)
+            self.assertEqual(sizes["demo"]["bytes"], 250)
+
+    def test_build_and_discover_binaries_empty_cargo_args_runs_single_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_bin = root / "app"
+            app_bin.write_bytes(b"a" * 42)
+
+            proc = mock.MagicMock()
+            proc.stdout = iter([_artifact_line(name="app", kinds=["bin"], executable=str(app_bin))])
+            proc.wait.return_value = 0
+
+            with mock.patch("measure.subprocess.Popen", return_value=proc) as popen_mock:
+                sizes = measure.build_and_discover_binaries(root, "  \n# only a comment\n")
+
+            self.assertEqual(popen_mock.call_count, 1)
+            self.assertEqual(
+                popen_mock.call_args_list[0].args[0],
+                ["cargo", "build", "--message-format=json-render-diagnostics"],
+            )
+            self.assertEqual(sizes["app"]["bytes"], 42)
+
+    def test_build_and_discover_binaries_multiline_error_and_empty_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_bin = root / "app"
+            app_bin.write_bytes(b"a" * 64)
+
+            # Second invocation fails after first succeeds -> fail overall (or {} if allow_failure)
+            def _make_procs_second_fails() -> list[mock.MagicMock]:
+                p1 = mock.MagicMock()
+                p1.stdout = iter([_artifact_line(name="app", kinds=["bin"], executable=str(app_bin))])
+                p1.wait.return_value = 0
+                p2 = mock.MagicMock()
+                p2.stdout = iter([])
+                p2.wait.return_value = 101
+                return [p1, p2]
+
+            cargo_args = "--release -p a\n--release -p b"
+            with mock.patch("measure.subprocess.Popen", side_effect=_make_procs_second_fails()):
+                self.assertEqual(
+                    measure.build_and_discover_binaries(
+                        root, cargo_args, allow_empty=False, allow_failure=True
+                    ),
+                    {},
+                )
+            with mock.patch("measure.subprocess.Popen", side_effect=_make_procs_second_fails()):
+                with self.assertRaises(SystemExit) as ctx:
+                    measure.build_and_discover_binaries(
+                        root, cargo_args, allow_empty=False, allow_failure=False
+                    )
+                self.assertEqual(ctx.exception.code, 101)
+
+            # First invocation yields 0 artifacts, second yields 1 -> succeeds
+            p_empty = mock.MagicMock()
+            p_empty.stdout = iter([])
+            p_empty.wait.return_value = 0
+            p_one = mock.MagicMock()
+            p_one.stdout = iter([_artifact_line(name="app", kinds=["bin"], executable=str(app_bin))])
+            p_one.wait.return_value = 0
+            with mock.patch("measure.subprocess.Popen", side_effect=[p_empty, p_one]):
+                sizes = measure.build_and_discover_binaries(root, cargo_args)
+            self.assertEqual(set(sizes.keys()), {"app"})
+
+            # Zero artifacts across all invocations -> {} if allow_empty else SystemExit(1)
+            def _make_empty_procs() -> list[mock.MagicMock]:
+                procs = []
+                for _ in range(2):
+                    p = mock.MagicMock()
+                    p.stdout = iter([])
+                    p.wait.return_value = 0
+                    procs.append(p)
+                return procs
+
+            with mock.patch("measure.subprocess.Popen", side_effect=_make_empty_procs()):
+                self.assertEqual(
+                    measure.build_and_discover_binaries(root, cargo_args, allow_empty=True),
+                    {},
+                )
+            with mock.patch("measure.subprocess.Popen", side_effect=_make_empty_procs()):
+                with self.assertRaises(SystemExit) as ctx:
+                    measure.build_and_discover_binaries(root, cargo_args, allow_empty=False)
+                self.assertEqual(ctx.exception.code, 1)
+
     def test_build_and_discover_binaries_allow_failure(self) -> None:
         fake_proc = mock.MagicMock()
         fake_proc.stdout = iter([])
