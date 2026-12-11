@@ -148,7 +148,9 @@ jobs:
 ```
 
 ### `cargo-binary-size`
-All-in-one Cargo binary size tracker. Sets up Rust, runs `cargo build --release --all` (auto-discovering all built `bin` and executable `example` targets from Cargo's JSON output), caches branch baselines (and PR fallback base builds) via `actions/cache`, falls back to checking out and building the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
+All-in-one Cargo binary size tracker. Sets up Rust, runs one or more `cargo build` invocations (auto-discovering all built `bin` and executable `example` targets from Cargo's JSON output), caches branch baselines (and PR fallback base builds) via `actions/cache`, falls back to checking out and building the base branch locally on PRs when no cache exists, writes a Job Summary, and posts a simple sticky PR comparison comment.
+
+`cargo-args` accepts either a single argument line (default `--release --all`) or multiple newline-separated invocations (ignoring blank lines and `#` comments) to build binaries and examples with isolated feature sets while aggregating them into a single baseline and PR comment table.
 
 > **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
@@ -164,7 +166,14 @@ jobs:
       - name: Track Cargo Binary Sizes
         uses: LittleTealeaf/github-actions/cargo-binary-size@v1
         with:
-          cargo-args: '--release --all'
+          # Single invocation:
+          # cargo-args: '--release --all'
+          # Or multiple isolated invocations (blank lines and # comments are ignored):
+          cargo-args: |
+            # Release binaries without dev-dependency feature unification
+            --release -p my-app
+            # Example binaries built separately
+            --release -p my-core --examples
           target-label: 'linux-x86_64'
 ```
 

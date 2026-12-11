@@ -20,7 +20,7 @@ inputs:
     required: false
     default: '.'
   cargo-args:
-    description: 'Arguments passed to cargo build (e.g. --release --all or --release --examples)'
+    description: 'Arguments passed to cargo build. Supports multiple newline-separated invocations (ignoring blank lines and # comments) so targets can be built with isolated feature sets and aggregated into one report.'
     required: false
     default: '--release --all'
   target-label:
@@ -160,7 +160,7 @@ runs:
         BASE_WORK_DIR="_ci_cargo_binary_size_base/$WORK_DIR"
         python3 "${{ github.action_path }}/measure.py" build-base \
           --working-dir "$BASE_WORK_DIR" \
-          --cargo-args "$CARGO_ARGS" \
+          --cargo-args="$CARGO_ARGS" \
           --target-dir "$TARGET_DIR" \
           --output ".ci-cargo-binary-size/baseline.json" \
           --sha "$BASE_SHA" \
@@ -196,7 +196,7 @@ runs:
         set -euo pipefail
         python3 "${{ github.action_path }}/measure.py" measure \
           --working-dir "$WORK_DIR" \
-          --cargo-args "$CARGO_ARGS" \
+          --cargo-args="$CARGO_ARGS" \
           --state-dir ".ci-cargo-binary-size" \
           --event-name "$EVENT_NAME" \
           --sha "$COMMIT_SHA" \
