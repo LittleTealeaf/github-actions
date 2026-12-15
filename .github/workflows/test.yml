@@ -272,6 +272,26 @@ jobs:
           test "${{ steps.gungraun_default_benches.outputs.count }}" = "1"
           test "${{ fromJSON(steps.gungraun_default_benches.outputs.benchmarks)['sample_group/bench_fibonacci_20'].ir }}" -gt 0
 
+  test-release-please:
+    name: Test Release Please
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Unit & Integration Tests
+        run: python3 -m unittest -v release-please/test_release_please.py
+
+  test-dependabot-auto-merge:
+    name: Test Dependabot Auto-Merge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Unit & Integration Tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
   ci-gate:
     name: CI Gate
     needs:
@@ -284,6 +304,8 @@ jobs:
       - test-cargo-bench
       - test-cargo-binary-size
       - test-cargo-gungraun
+      - test-release-please
+      - test-dependabot-auto-merge
     if: always()
     runs-on: ubuntu-latest
     steps:

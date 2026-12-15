@@ -1,0 +1,120 @@
+name: 'Release Please'
+description: 'Runs release-please, optionally syncs Cargo.lock on release PRs, and enables auto-merge idempotently'
+author: 'Thomas Kwashnak'
+
+inputs:
+  token:
+    description: 'GitHub token for release-please, Cargo.lock commits, and enabling auto-merge'
+    required: false
+    default: ${{ github.token }}
+  config-file:
+    description: 'Path to release-please configuration file'
+    required: false
+    default: '.github/release-config.json'
+  manifest-file:
+    description: 'Path to release-please manifest file'
+    required: false
+    default: '.github/release-manifest.json'
+  auto-merge:
+    description: 'Whether to automatically enable auto-merge on created or updated release PRs'
+    required: false
+    default: 'true'
+  merge-method:
+    description: 'Merge method passed to gh pr merge --auto (squash, merge, or rebase)'
+    required: false
+    default: 'squash'
+  sync-cargo-lock:
+    description: 'Whether to run cargo update --workspace and push Cargo.lock updates on release PRs modifying Cargo.toml'
+    required: false
+    default: 'false'
+
+outputs:
+  releases_created:
+    description: 'Whether any releases were created ("true" or "false")'
+    value: ${{ steps.release.outputs.releases_created }}
+  tag_name:
+    description: 'Tag name of the created release (single-package root releases)'
+    value: ${{ steps.release.outputs.tag_name }}
+  prs_created:
+    description: 'Whether any release PRs were created or updated ("true" or "false")'
+    value: ${{ steps.release.outputs.prs_created }}
+  pr:
+    description: 'JSON object for the first created or updated release PR'
+    value: ${{ steps.release.outputs.pr }}
+  prs:
+    description: 'JSON array of created or updated release PR objects'
+    value: ${{ steps.release.outputs.prs }}
+  paths_released:
+    description: 'JSON array of paths released during this run'
+    value: ${{ steps.release.outputs.paths_released }}
+  outputs_json:
+    description: 'JSON object containing all outputs emitted by googleapis/release-please-action (including per-component keys such as app--release_created)'
+    value: ${{ toJSON(steps.release.outputs) }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate Inputs
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        MERGE_METHOD: ${{ inputs.merge-method }}
+      run: |
+        set -euo pipefail
+        python3 "$ACTION_PATH/release_please.py" validate
+
+    - name: Run Release Please
+      id: release
+      uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      with:
+        token: ${{ inputs.token }}
+        config-file: ${{ inputs.config-file }}
+        manifest-file: ${{ inputs.manifest-file }}
+
+    - name: Check Cargo Lock Sync
+      id: cargo_sync_check
+      if: inputs.sync-cargo-lock == 'true' && steps.release.outputs.prs_created == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PRS_JSON: ${{ steps.release.outputs.prs }}
+        PR_JSON: ${{ steps.release.outputs.pr }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        python3 "$ACTION_PATH/release_please.py" check-cargo-sync
+
+    - name: Setup Rust (Fallback)
+      if: inputs.sync-cargo-lock == 'true' && steps.cargo_sync_check.outputs.needs_rust == 'true'
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      with:
+        toolchain: stable
+        cache: 'false'
+
+    - name: Sync Cargo.lock on Release PR
+      if: inputs.sync-cargo-lock == 'true' && steps.cargo_sync_check.outputs.has_cargo_prs == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SYNC_TARGETS_JSON: ${{ steps.cargo_sync_check.outputs.sync_targets_json }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        GITHUB_SERVER_URL: ${{ github.server_url }}
+      run: |
+        set -euo pipefail
+        python3 "$ACTION_PATH/release_please.py" sync-cargo-lock
+
+    - name: Enable Auto-Merge on Release PR
+      if: inputs.auto-merge == 'true' && steps.release.outputs.prs_created == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PRS_JSON: ${{ steps.release.outputs.prs }}
+        PR_JSON: ${{ steps.release.outputs.pr }}
+        MERGE_METHOD: ${{ inputs.merge-method }}
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        python3 "$ACTION_PATH/release_please.py" auto-merge
