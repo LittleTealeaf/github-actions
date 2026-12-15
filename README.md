@@ -227,6 +227,82 @@ jobs:
           summary: 'true'
 ```
 
+### `release-please`
+Wraps `googleapis/release-please-action`, optionally syncs tracked lockfiles (`Cargo.lock`, `uv.lock`, `package-lock.json`) on release PRs before enabling auto-merge, and idempotently enables auto-merge on created or updated release PRs (`autoMergeRequest != null` is checked before calling `gh pr merge --auto`).
+
+- **Inputs**: `token` (default `${{ github.token }}`), `config-file` (default `.github/release-config.json`), `manifest-file` (default `.github/release-manifest.json`), `target-branch` (default `''`), `auto-merge` (default `'true'`), `merge-method` (default `'squash'`, validated against `squash|merge|rebase`), `sync-lockfiles` (default `''`; accepts `'auto'`/`'all'`, `'false'`/`'none'`, or comma-separated ecosystems from `cargo`, `uv`, `npm`), `sync-cargo-lock` (default `'false'`, shorthand for `cargo`), and `sync-uv-lock` (default `'false'`, shorthand for `uv`).
+- **Lockfile ecosystems**:
+  - `cargo`: runs `cargo update --workspace` when a release PR modifies `Cargo.toml` in a workspace tracking `Cargo.lock`.
+  - `uv`: runs `uv lock` when a release PR modifies `pyproject.toml` in a workspace tracking `uv.lock`.
+  - `npm`: runs `npm install --package-lock-only --ignore-scripts` when a release PR modifies `package.json` in a workspace tracking `package-lock.json`.
+  - Only already-tracked lockfiles are updated (missing/untracked lockfiles are never created), and the required toolchain (`cargo`, `uv`, or `node`) is installed on demand only when a release PR needs it.
+- **Outputs**: `releases_created`, `tag_name`, `prs_created`, `pr`, `prs`, `paths_released`, and `outputs_json` (`toJSON` of all `release-please` step outputs, allowing multi-package workspaces to read per-component keys such as `app--release_created` and `app--tag_name`).
+
+> **Note**: The calling job requires `contents: write` and `pull-requests: write`. Passing `secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN` is recommended so release PRs and lockfile sync commits trigger CI checks required by auto-merge.
+
+Single-package Rust or Python (`uv`) examples:
+
+```yaml
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: LittleTealeaf/github-actions/release-please@v1
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: '.github/release-config.json'
+          manifest-file: '.github/release-manifest.json'
+          auto-merge: 'true'
+          merge-method: 'squash'
+          sync-cargo-lock: 'true' # or sync-uv-lock: 'true', or sync-lockfiles: 'auto'
+```
+
+Python `uv` or polyglot monorepo example (`sync-lockfiles: 'auto'`):
+
+```yaml
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Run Release Please
+        uses: LittleTealeaf/github-actions/release-please@v1
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          sync-lockfiles: 'auto' # syncs whichever of Cargo.lock, uv.lock, package-lock.json exist
+```
+
+Multi-package workspace example (reading per-component outputs from `outputs_json`):
+
+```yaml
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      app_release_created: ${{ fromJSON(steps.release.outputs.outputs_json)['app--release_created'] }}
+      app_tag_name: ${{ fromJSON(steps.release.outputs.outputs_json)['app--tag_name'] }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: LittleTealeaf/github-actions/release-please@v1
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          sync-cargo-lock: 'true'
+```
+
 ---
 
 ## Reusable Workflows
@@ -248,7 +324,10 @@ jobs:
 ```
 
 ### `dependabot-auto-merge.yml`
-Automatically enables auto-merge on Dependabot PRs for `semver-patch` and `semver-minor` updates (and optionally `semver-major` via `allow-major: true`).
+Automatically enables auto-merge on Dependabot PRs for `semver-patch` and `semver-minor` updates (and optionally `semver-major` via `allow-major: true`), checking `autoMergeRequest != null` beforehand so re-runs are idempotent.
+
+- **Cargo git-tag reclassification**: When `dependabot/fetch-metadata` reports a 40-character git SHA in `newVersion` (which occurs for Cargo `git` + `tag` dependencies), the workflow fetches the verified Dependabot commit message via `gh api` (`pulls/<n>/commits?per_page=1`), extracts the real semver tags, and recomputes the effective update type.
+- **Fast path & fail-closed guarantees**: Non-SHA dependency updates skip the extra `gh api` call entirely. Major (unless `allow-major: true`), prerelease, downgrade, and non-semver updates always fail closed without enabling auto-merge.
 
 ```yaml
 name: Dependabot Auto-Merge

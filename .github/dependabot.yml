@@ -99,3 +99,13 @@ updates:
     commit-message:
       prefix: "ci(cargo-gungraun)"
     open-pull-requests-limit: 10
+
+  - package-ecosystem: "github-actions"
+    directory: "/release-please"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(release-please)"
+    open-pull-requests-limit: 10
