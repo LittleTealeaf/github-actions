@@ -7,17 +7,53 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import uuid
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 VALID_MERGE_METHODS = ("squash", "merge", "rebase")
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+
+@dataclass(frozen=True)
+class LockfileEcosystem:
+    name: str
+    manifest_name: str
+    lockfile_name: str
+    tool: str
+    command: tuple[str, ...]
+
+
+LOCKFILE_ECOSYSTEMS: dict[str, LockfileEcosystem] = {
+    "cargo": LockfileEcosystem(
+        name="cargo",
+        manifest_name="Cargo.toml",
+        lockfile_name="Cargo.lock",
+        tool="cargo",
+        command=("cargo", "update", "--workspace"),
+    ),
+    "uv": LockfileEcosystem(
+        name="uv",
+        manifest_name="pyproject.toml",
+        lockfile_name="uv.lock",
+        tool="uv",
+        command=("uv", "lock"),
+    ),
+    "npm": LockfileEcosystem(
+        name="npm",
+        manifest_name="package.json",
+        lockfile_name="package-lock.json",
+        tool="npm",
+        command=("npm", "install", "--package-lock-only", "--ignore-scripts"),
+    ),
+}
 
 
 def validate_merge_method(method: str) -> str:
@@ -27,6 +63,51 @@ def validate_merge_method(method: str) -> str:
         expected = ", ".join(VALID_MERGE_METHODS)
         raise ValueError(f"Invalid merge-method: {method!r} (expected one of: {expected})")
     return normalized
+
+
+def parse_bool_flag(raw: str, name: str) -> bool:
+    """Parse a GitHub Actions boolean-style string input ('true', 'false', or empty)."""
+    normalized = (raw or "").strip().lower()
+    if normalized in ("", "false"):
+        return False
+    if normalized == "true":
+        return True
+    raise ValueError(f"Invalid {name}: {raw!r} (expected 'true' or 'false')")
+
+
+def resolve_sync_ecosystems(
+    sync_lockfiles: str = "",
+    sync_cargo_lock: str = "false",
+    sync_uv_lock: str = "false",
+) -> list[str]:
+    """Resolve enabled lockfile ecosystems in canonical order from action inputs."""
+    selected: set[str] = set()
+    raw_list = (sync_lockfiles or "").strip().lower()
+    if raw_list in ("", "false", "none"):
+        pass
+    elif raw_list in ("auto", "all", "true"):
+        selected.update(LOCKFILE_ECOSYSTEMS.keys())
+    else:
+        tokens = [tok for tok in re.split(r"[\s,]+", raw_list) if tok]
+        if not tokens:
+            expected = ", ".join(["auto", "none", *LOCKFILE_ECOSYSTEMS.keys()])
+            raise ValueError(
+                f"Invalid sync-lockfiles: {sync_lockfiles!r} (expected one of: {expected})"
+            )
+        for tok in tokens:
+            if tok not in LOCKFILE_ECOSYSTEMS:
+                expected = ", ".join(["auto", "none", *LOCKFILE_ECOSYSTEMS.keys()])
+                raise ValueError(
+                    f"Invalid sync-lockfiles ecosystem: {tok!r} (expected one of: {expected})"
+                )
+            selected.add(tok)
+
+    if parse_bool_flag(sync_cargo_lock, "sync-cargo-lock"):
+        selected.add("cargo")
+    if parse_bool_flag(sync_uv_lock, "sync-uv-lock"):
+        selected.add("uv")
+
+    return [name for name in LOCKFILE_ECOSYSTEMS if name in selected]
 
 
 def _parse_pr_number(raw_number: Any) -> int | None:
@@ -109,8 +190,8 @@ def extract_release_prs(prs_json: str, pr_json: str) -> list[dict[str, Any]]:
     return deduped
 
 
-def pr_modifies_cargo_toml(changed_files: Iterable[str]) -> list[str]:
-    """Return unique normalized paths whose filename is strictly `Cargo.toml`."""
+def pr_modifies_manifests(changed_files: Iterable[str], manifest_name: str) -> list[str]:
+    """Return unique normalized paths whose filename matches `manifest_name`."""
     matched: list[str] = []
     seen: set[str] = set()
     for raw_path in changed_files:
@@ -118,7 +199,7 @@ def pr_modifies_cargo_toml(changed_files: Iterable[str]) -> list[str]:
         if not norm:
             continue
         posix = PurePosixPath(norm)
-        if posix.name != "Cargo.toml":
+        if posix.name != manifest_name:
             continue
         canonical = posix.as_posix()
         if canonical not in seen:
@@ -127,40 +208,50 @@ def pr_modifies_cargo_toml(changed_files: Iterable[str]) -> list[str]:
     return matched
 
 
-def find_cargo_workspaces_to_sync(
+def pr_modifies_cargo_toml(changed_files: Iterable[str]) -> list[str]:
+    """Return unique normalized paths whose filename is strictly `Cargo.toml`."""
+    return pr_modifies_manifests(changed_files, "Cargo.toml")
+
+
+def _get_tracked_files(repo_dir: Path) -> set[str]:
+    raw_tracked = subprocess.check_output(
+        ["git", "-C", str(repo_dir), "ls-files", "-z"],
+    )
+    return {
+        entry.decode("utf-8")
+        for entry in raw_tracked.split(b"\x00")
+        if entry
+    }
+
+
+def find_lockfile_workspaces_to_sync(
     repo_dir: Path,
-    modified_cargo_tomls: Iterable[str],
+    modified_manifests: Iterable[str],
+    ecosystem: LockfileEcosystem,
     tracked_files: set[str] | None = None,
 ) -> list[Path]:
-    """Find workspace roots with a tracked `Cargo.lock` for modified `Cargo.toml` files."""
+    """Find workspace roots with a tracked lockfile for modified ecosystem manifests."""
     if tracked_files is None:
-        raw_tracked = subprocess.check_output(
-            ["git", "-C", str(repo_dir), "ls-files", "-z"],
-        )
-        tracked_files = {
-            entry.decode("utf-8")
-            for entry in raw_tracked.split(b"\x00")
-            if entry
-        }
+        tracked_files = _get_tracked_files(repo_dir)
 
     workspaces: list[Path] = []
     seen: set[Path] = set()
-    for raw_toml in modified_cargo_tomls:
-        norm = raw_toml.strip().replace("\\", "/")
+    for raw_manifest in modified_manifests:
+        norm = raw_manifest.strip().replace("\\", "/")
         if not norm:
             continue
-        toml_posix = PurePosixPath(norm)
-        if not (repo_dir / Path(toml_posix.as_posix())).is_file():
+        manifest_posix = PurePosixPath(norm)
+        if not (repo_dir / Path(manifest_posix.as_posix())).is_file():
             continue
 
-        candidates = [toml_posix.parent, *toml_posix.parent.parents]
+        candidates = [manifest_posix.parent, *manifest_posix.parent.parents]
         for cand_dir in candidates:
             lock_posix = (
-                "Cargo.lock"
+                ecosystem.lockfile_name
                 if cand_dir == PurePosixPath(".")
-                else f"{cand_dir.as_posix()}/Cargo.lock"
+                else f"{cand_dir.as_posix()}/{ecosystem.lockfile_name}"
             )
-            manifest_disk = repo_dir / Path(cand_dir.as_posix()) / "Cargo.toml"
+            manifest_disk = repo_dir / Path(cand_dir.as_posix()) / ecosystem.manifest_name
             if lock_posix in tracked_files and manifest_disk.is_file():
                 ws_rel = Path(cand_dir.as_posix())
                 if ws_rel not in seen:
@@ -228,46 +319,73 @@ def fetch_pr_head_info(repo: str, pr_number: int) -> dict[str, Any]:
     return json.loads(output)
 
 
-def plan_cargo_sync_targets(
+def plan_lockfile_sync_targets(
     prs: list[dict[str, Any]],
     repo: str,
+    ecosystems: Sequence[str],
     *,
     fetch_files_fn: Callable[[str, int], list[str]] | None = None,
     fetch_head_fn: Callable[[str, int], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Identify release PRs that modify `Cargo.toml` and reside on same-repo branches."""
+    """Identify release PRs modifying tracked-ecosystem manifests on same-repo branches."""
+    enabled = [name for name in LOCKFILE_ECOSYSTEMS if name in ecosystems]
+    if not enabled:
+        return []
+
     fetch_files = fetch_files_fn or fetch_pr_changed_files
     fetch_head = fetch_head_fn or fetch_pr_head_info
     targets: list[dict[str, Any]] = []
     for pr in prs:
         num = pr["number"]
         changed_files = fetch_files(repo, num)
-        modified_tomls = pr_modifies_cargo_toml(changed_files)
-        if not modified_tomls:
-            print(f"PR #{num} does not modify any Cargo.toml; skipping Cargo.lock sync.")
+        manifests_by_eco: dict[str, list[str]] = {}
+        for eco_name in enabled:
+            eco = LOCKFILE_ECOSYSTEMS[eco_name]
+            matched = pr_modifies_manifests(changed_files, eco.manifest_name)
+            if matched:
+                manifests_by_eco[eco_name] = matched
+
+        if not manifests_by_eco:
+            expected_manifests = ", ".join(LOCKFILE_ECOSYSTEMS[n].manifest_name for n in enabled)
+            print(
+                f"PR #{num} does not modify any tracked manifests ({expected_manifests}); "
+                "skipping lockfile sync."
+            )
             continue
 
         head_info = fetch_head(repo, num)
         if head_info.get("isCrossRepository"):
-            print(f"::warning::PR #{num} is from a fork repository; skipping Cargo.lock sync.")
+            print(f"::warning::PR #{num} is from a fork repository; skipping lockfile sync.")
             continue
 
         head_branch = str(head_info.get("headRefName") or pr.get("headBranchName") or "").strip()
         if not head_branch:
-            print(f"::warning::PR #{num} has no head branch name; skipping Cargo.lock sync.")
+            print(f"::warning::PR #{num} has no head branch name; skipping lockfile sync.")
             continue
 
         targets.append(
             {
                 "number": num,
                 "headBranchName": head_branch,
-                "modifiedCargoTomls": modified_tomls,
+                "manifestsByEcosystem": manifests_by_eco,
             }
         )
     return targets
 
 
-def sync_cargo_lock_for_target(
+def format_sync_commit_message(changed_lockfiles: Sequence[str]) -> str:
+    """Return a clean Conventional Commit message summarizing updated lockfiles."""
+    basenames = {
+        PurePosixPath(p.strip().replace("\\", "/")).name
+        for p in changed_lockfiles
+        if p.strip()
+    }
+    if len(basenames) == 1:
+        return f"chore: sync {next(iter(basenames))}"
+    return "chore: sync lockfiles"
+
+
+def sync_lockfiles_for_target(
     target: dict[str, Any],
     *,
     repo: str,
@@ -275,15 +393,15 @@ def sync_cargo_lock_for_target(
     server_url: str = "https://github.com",
     remote_url: str | None = None,
 ) -> bool:
-    """Clone release PR branch, run `cargo update --workspace`, and push updated `Cargo.lock`."""
+    """Clone release PR branch, refresh tracked lockfiles, and push updates if changed."""
     pr_number = target.get("number")
     head_branch = str(target["headBranchName"])
-    modified_tomls = list(target.get("modifiedCargoTomls") or [])
+    manifests_by_eco = dict(target.get("manifestsByEcosystem") or {})
 
     clone_url = remote_url or f"{(server_url or 'https://github.com').rstrip('/')}/{repo}.git"
     git_env = build_git_auth_env(token, server_url)
 
-    with tempfile.TemporaryDirectory(prefix="release-please-cargo-sync-") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="release-please-lockfile-sync-") as tmp_dir:
         clone_dir = Path(tmp_dir) / "repo"
         subprocess.run(
             [
@@ -300,43 +418,66 @@ def sync_cargo_lock_for_target(
             check=True,
         )
 
-        workspaces = find_cargo_workspaces_to_sync(clone_dir, modified_tomls)
-        if not workspaces:
-            print(
-                f"PR #{pr_number} ({head_branch}): no tracked Cargo.lock found for "
-                f"{modified_tomls}; skipping."
-            )
-            return False
-
+        tracked_files = _get_tracked_files(clone_dir)
         lock_paths: list[str] = []
-        for ws_dir in workspaces:
-            ws_path = clone_dir if ws_dir == Path(".") else clone_dir / ws_dir
-            lock_rel = "Cargo.lock" if ws_dir == Path(".") else f"{ws_dir.as_posix()}/Cargo.lock"
-            lock_paths.append(lock_rel)
-            print(f"Running cargo update --workspace in {ws_dir.as_posix()} for PR #{pr_number}...")
-            # Intentionally use clean os.environ without git_env so a repo-scoped
-            # GITHUB_TOKEN header does not interfere with fetching external git deps.
-            subprocess.run(
-                ["cargo", "update", "--workspace"],
-                cwd=ws_path,
-                env=dict(os.environ),
-                check=True,
+        seen_locks: set[str] = set()
+
+        for eco_name, eco in LOCKFILE_ECOSYSTEMS.items():
+            modified_manifests = manifests_by_eco.get(eco_name) or []
+            if not modified_manifests:
+                continue
+
+            workspaces = find_lockfile_workspaces_to_sync(
+                clone_dir,
+                modified_manifests,
+                eco,
+                tracked_files=tracked_files,
             )
+            if not workspaces:
+                print(
+                    f"PR #{pr_number} ({head_branch}): no tracked {eco.lockfile_name} found for "
+                    f"{modified_manifests}; skipping."
+                )
+                continue
+
+            for ws_dir in workspaces:
+                ws_path = clone_dir if ws_dir == Path(".") else clone_dir / ws_dir
+                lock_rel = (
+                    eco.lockfile_name
+                    if ws_dir == Path(".")
+                    else f"{ws_dir.as_posix()}/{eco.lockfile_name}"
+                )
+                if lock_rel not in seen_locks:
+                    seen_locks.add(lock_rel)
+                    lock_paths.append(lock_rel)
+                print(
+                    f"Running {' '.join(eco.command)} in {ws_dir.as_posix()} for PR #{pr_number}..."
+                )
+                # Intentionally use clean os.environ without git_env so a repo-scoped
+                # GITHUB_TOKEN header does not interfere with fetching external git deps.
+                subprocess.run(
+                    list(eco.command),
+                    cwd=ws_path,
+                    env=dict(os.environ),
+                    check=True,
+                )
+
+        if not lock_paths:
+            return False
 
         subprocess.run(
             ["git", "-C", str(clone_dir), "add", "--", *lock_paths],
             check=True,
         )
-        diff_res = subprocess.run(
-            ["git", "-C", str(clone_dir), "diff", "--cached", "--quiet", "--", *lock_paths],
-            check=False,
+        raw_changed = subprocess.check_output(
+            ["git", "-C", str(clone_dir), "diff", "--cached", "--name-only", "-z", "--", *lock_paths],
         )
-        if diff_res.returncode == 0:
-            print(f"Cargo.lock on PR #{pr_number} ({head_branch}) is already up to date.")
+        changed_files = [entry.decode("utf-8") for entry in raw_changed.split(b"\x00") if entry]
+        if not changed_files:
+            print(f"Lockfiles on PR #{pr_number} ({head_branch}) are already up to date.")
             return False
-        if diff_res.returncode != 1:
-            raise RuntimeError(f"git diff --cached failed with exit code {diff_res.returncode}")
 
+        commit_message = format_sync_commit_message(changed_files)
         subprocess.run(
             [
                 "git",
@@ -350,7 +491,7 @@ def sync_cargo_lock_for_target(
                 "commit.gpgsign=false",
                 "commit",
                 "-m",
-                "chore: sync Cargo.lock",
+                commit_message,
             ],
             check=True,
         )
@@ -366,7 +507,10 @@ def sync_cargo_lock_for_target(
             env=git_env,
             check=True,
         )
-        print(f"Pushed Cargo.lock sync commit to {head_branch} for PR #{pr_number}.")
+        print(
+            f"Pushed {commit_message!r} ({', '.join(changed_files)}) to "
+            f"{head_branch} for PR #{pr_number}."
+        )
         return True
 
 
@@ -422,25 +566,53 @@ def write_github_output(name: str, value: str, output_path: str | None = None) -
 
 def cmd_validate(_args: argparse.Namespace) -> None:
     method = validate_merge_method(os.environ.get("MERGE_METHOD", "squash"))
-    print(f"Validated merge-method: {method}")
+    ecosystems = resolve_sync_ecosystems(
+        os.environ.get("SYNC_LOCKFILES", ""),
+        os.environ.get("SYNC_CARGO_LOCK", "false"),
+        os.environ.get("SYNC_UV_LOCK", "false"),
+    )
+    sync_enabled = len(ecosystems) > 0
+    write_github_output("sync_enabled", "true" if sync_enabled else "false")
+    write_github_output("sync_ecosystems", ",".join(ecosystems))
+    print(f"Validated merge-method={method}, sync-ecosystems={ecosystems or 'none'}")
 
 
-def cmd_check_cargo_sync(_args: argparse.Namespace) -> None:
+def cmd_check_lockfile_sync(_args: argparse.Namespace) -> None:
+    raw_ecosystems = os.environ.get("SYNC_ECOSYSTEMS", "").strip()
+    if raw_ecosystems:
+        ecosystems = resolve_sync_ecosystems(sync_lockfiles=raw_ecosystems)
+    else:
+        ecosystems = resolve_sync_ecosystems(
+            os.environ.get("SYNC_LOCKFILES", ""),
+            os.environ.get("SYNC_CARGO_LOCK", "false"),
+            os.environ.get("SYNC_UV_LOCK", "false"),
+        )
+
     prs = extract_release_prs(
         os.environ.get("PRS_JSON", ""),
         os.environ.get("PR_JSON", ""),
     )
     repo = os.environ["GH_REPO"]
-    targets = plan_cargo_sync_targets(prs, repo) if prs else []
-    has_cargo_prs = len(targets) > 0
-    needs_rust = has_cargo_prs and shutil.which("cargo") is None
+    targets = plan_lockfile_sync_targets(prs, repo, ecosystems) if (prs and ecosystems) else []
+    needed_ecosystems = {
+        eco
+        for target in targets
+        for eco in target.get("manifestsByEcosystem", {})
+    }
 
-    write_github_output("has_cargo_prs", "true" if has_cargo_prs else "false")
+    has_sync_targets = len(targets) > 0
+    needs_rust = "cargo" in needed_ecosystems and shutil.which("cargo") is None
+    needs_uv = "uv" in needed_ecosystems and shutil.which("uv") is None
+    needs_node = "npm" in needed_ecosystems and shutil.which("npm") is None
+
+    write_github_output("has_sync_targets", "true" if has_sync_targets else "false")
     write_github_output("needs_rust", "true" if needs_rust else "false")
+    write_github_output("needs_uv", "true" if needs_uv else "false")
+    write_github_output("needs_node", "true" if needs_node else "false")
     write_github_output("sync_targets_json", json.dumps(targets, separators=(",", ":")))
 
 
-def cmd_sync_cargo_lock(_args: argparse.Namespace) -> None:
+def cmd_sync_lockfiles(_args: argparse.Namespace) -> None:
     repo = os.environ["GH_REPO"]
     token = os.environ.get("GH_TOKEN", "")
     server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -448,18 +620,23 @@ def cmd_sync_cargo_lock(_args: argparse.Namespace) -> None:
     if raw_targets:
         targets = json.loads(raw_targets)
     else:
+        ecosystems = resolve_sync_ecosystems(
+            os.environ.get("SYNC_LOCKFILES", ""),
+            os.environ.get("SYNC_CARGO_LOCK", "false"),
+            os.environ.get("SYNC_UV_LOCK", "false"),
+        )
         prs = extract_release_prs(
             os.environ.get("PRS_JSON", ""),
             os.environ.get("PR_JSON", ""),
         )
-        targets = plan_cargo_sync_targets(prs, repo) if prs else []
+        targets = plan_lockfile_sync_targets(prs, repo, ecosystems) if (prs and ecosystems) else []
 
     if not targets:
-        print("No release PRs require Cargo.lock sync.")
+        print("No release PRs require lockfile sync.")
         return
 
     for target in targets:
-        sync_cargo_lock_for_target(
+        sync_lockfiles_for_target(
             target,
             repo=repo,
             token=token,
@@ -487,11 +664,11 @@ def main(argv: list[str] | None = None) -> int:
     p_validate = subparsers.add_parser("validate")
     p_validate.set_defaults(func=cmd_validate)
 
-    p_check = subparsers.add_parser("check-cargo-sync")
-    p_check.set_defaults(func=cmd_check_cargo_sync)
+    p_check = subparsers.add_parser("check-lockfile-sync")
+    p_check.set_defaults(func=cmd_check_lockfile_sync)
 
-    p_sync = subparsers.add_parser("sync-cargo-lock")
-    p_sync.set_defaults(func=cmd_sync_cargo_lock)
+    p_sync = subparsers.add_parser("sync-lockfiles")
+    p_sync.set_defaults(func=cmd_sync_lockfiles)
 
     p_merge = subparsers.add_parser("auto-merge")
     p_merge.set_defaults(func=cmd_auto_merge)

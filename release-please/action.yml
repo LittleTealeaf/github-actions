@@ -1,10 +1,10 @@
 name: 'Release Please'
-description: 'Runs release-please, optionally syncs Cargo.lock on release PRs, and enables auto-merge idempotently'
+description: 'Runs release-please, optionally syncs tracked lockfiles (Cargo, uv, npm) on release PRs, and enables auto-merge idempotently'
 author: 'Thomas Kwashnak'
 
 inputs:
   token:
-    description: 'GitHub token for release-please, Cargo.lock commits, and enabling auto-merge'
+    description: 'GitHub token for release-please, lockfile sync commits, and enabling auto-merge'
     required: false
     default: ${{ github.token }}
   config-file:
@@ -15,6 +15,10 @@ inputs:
     description: 'Path to release-please manifest file'
     required: false
     default: '.github/release-manifest.json'
+  target-branch:
+    description: 'Target branch to open release PRs against (defaults to repository default branch)'
+    required: false
+    default: ''
   auto-merge:
     description: 'Whether to automatically enable auto-merge on created or updated release PRs'
     required: false
@@ -23,8 +27,16 @@ inputs:
     description: 'Merge method passed to gh pr merge --auto (squash, merge, or rebase)'
     required: false
     default: 'squash'
+  sync-lockfiles:
+    description: "Lockfile ecosystems to sync on release PRs: '', 'false'/'none', 'auto'/'all'/'true', or comma-separated ecosystems (cargo, uv, npm)"
+    required: false
+    default: ''
   sync-cargo-lock:
-    description: 'Whether to run cargo update --workspace and push Cargo.lock updates on release PRs modifying Cargo.toml'
+    description: 'Shorthand for enabling cargo lockfile sync (cargo update --workspace on release PRs modifying Cargo.toml)'
+    required: false
+    default: 'false'
+  sync-uv-lock:
+    description: 'Shorthand for enabling uv lockfile sync (uv lock on release PRs modifying pyproject.toml)'
     required: false
     default: 'false'
 
@@ -55,10 +67,14 @@ runs:
   using: 'composite'
   steps:
     - name: Validate Inputs
+      id: validate
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
         MERGE_METHOD: ${{ inputs.merge-method }}
+        SYNC_LOCKFILES: ${{ inputs.sync-lockfiles }}
+        SYNC_CARGO_LOCK: ${{ inputs.sync-cargo-lock }}
+        SYNC_UV_LOCK: ${{ inputs.sync-uv-lock }}
       run: |
         set -euo pipefail
         python3 "$ACTION_PATH/release_please.py" validate
@@ -70,40 +86,55 @@ runs:
         token: ${{ inputs.token }}
         config-file: ${{ inputs.config-file }}
         manifest-file: ${{ inputs.manifest-file }}
+        target-branch: ${{ inputs.target-branch }}
 
-    - name: Check Cargo Lock Sync
-      id: cargo_sync_check
-      if: inputs.sync-cargo-lock == 'true' && steps.release.outputs.prs_created == 'true'
+    - name: Check Lockfile Sync
+      id: lockfile_sync_check
+      if: steps.validate.outputs.sync_enabled == 'true' && steps.release.outputs.prs_created == 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
+        SYNC_ECOSYSTEMS: ${{ steps.validate.outputs.sync_ecosystems }}
         PRS_JSON: ${{ steps.release.outputs.prs }}
         PR_JSON: ${{ steps.release.outputs.pr }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
-        python3 "$ACTION_PATH/release_please.py" check-cargo-sync
+        python3 "$ACTION_PATH/release_please.py" check-lockfile-sync
 
     - name: Setup Rust (Fallback)
-      if: inputs.sync-cargo-lock == 'true' && steps.cargo_sync_check.outputs.needs_rust == 'true'
+      if: steps.lockfile_sync_check.outputs.needs_rust == 'true'
       uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         toolchain: stable
         cache: 'false'
 
-    - name: Sync Cargo.lock on Release PR
-      if: inputs.sync-cargo-lock == 'true' && steps.cargo_sync_check.outputs.has_cargo_prs == 'true'
+    - name: Setup uv (Fallback)
+      if: steps.lockfile_sync_check.outputs.needs_uv == 'true'
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: 'false'
+        github-token: ${{ inputs.token }}
+
+    - name: Setup Node.js (Fallback)
+      if: steps.lockfile_sync_check.outputs.needs_node == 'true'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 'lts/*'
+
+    - name: Sync Lockfiles on Release PR
+      if: steps.lockfile_sync_check.outputs.has_sync_targets == 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        SYNC_TARGETS_JSON: ${{ steps.cargo_sync_check.outputs.sync_targets_json }}
+        SYNC_TARGETS_JSON: ${{ steps.lockfile_sync_check.outputs.sync_targets_json }}
         GH_TOKEN: ${{ inputs.token }}
         GH_REPO: ${{ github.repository }}
         GITHUB_SERVER_URL: ${{ github.server_url }}
       run: |
         set -euo pipefail
-        python3 "$ACTION_PATH/release_please.py" sync-cargo-lock
+        python3 "$ACTION_PATH/release_please.py" sync-lockfiles
 
     - name: Enable Auto-Merge on Release PR
       if: inputs.auto-merge == 'true' && steps.release.outputs.prs_created == 'true'
