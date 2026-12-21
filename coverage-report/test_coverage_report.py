@@ -181,31 +181,50 @@ end_of_record
         )
         self.assertIn("<!-- cargo-test-coverage -->", md)
         self.assertIn("### Code Coverage", md)
-        self.assertIn("Base: `main` (`abcdef1`) · Source: cache · 1 changed instrumented file", md)
-        self.assertIn("| **Lines** | 57.14% (4/7) | 71.43% (5/7) | 🟢 +14.29% |", md)
-        self.assertIn("| **Patch (changed lines)** | - | 66.67% (2/3) | - |", md)
-        self.assertIn("#### Changed Files", md)
-        self.assertIn("| `src/lib.rs` | 40.00% | 60.00% (3/5) | 🟢 +20.00% | 66.67% (2/3) |", md)
-        self.assertIn("<summary>All files (2 files)</summary>", md)
-        self.assertIn("| `src/utils.rs` | 100.00% | 100.00% (2/2) | 0.00% |", md)
+        self.assertIn(
+            "**Lines:** `71.43%` (🟢 `+14.29%` vs `main` `abcdef1`, `5/7`) · "
+            "**Patch:** `66.67%` (`2/3` changed lines)",
+            md,
+        )
+        self.assertIn("| Changed File | Base | PR | Delta | Patch |", md)
+        self.assertIn("| `src/lib.rs` | 40.00% | 60.00% | 🟢 +20.00% | 66.67% (2/3) |", md)
+        self.assertNotIn("<details>", md)
+        self.assertNotIn("`src/utils.rs`", md)
+        self.assertIn(
+            "_Showing 1 changed instrumented file out of 2 total. "
+            "See the Job Summary for the full report._",
+            md,
+        )
 
-    def test_format_report_changed_only_omits_all_files(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            lcov_file = Path(tmp) / "lcov.info"
-            lcov_file.write_text(SAMPLE_LCOV, encoding="utf-8")
-            cov = coverage_report.parse_lcov(lcov_file, workspace="/repo")
-
-        changed = [{"filename": "src/lib.rs", "status": "modified", "patch": ""}]
+    def test_format_report_collapses_when_more_than_five_changed_files(self) -> None:
+        files = {
+            f"src/mod_{i}.rs": {
+                "lines_found": 10,
+                "lines_hit": 8,
+                "functions_found": 0,
+                "functions_hit": 0,
+                "branches_found": 0,
+                "branches_hit": 0,
+                "line_hits": {},
+            }
+            for i in range(6)
+        }
+        cov = coverage_report._summarize_files(files)
+        changed = [
+            {"filename": f"src/mod_{i}.rs", "status": "modified", "patch": ""}
+            for i in range(6)
+        ]
         md = coverage_report.format_report(
             cov,
             None,
             changed_files=changed,
-            comment_files="changed-only",
+            comment_files="changed",
         )
-        self.assertIn("#### Changed Files", md)
-        self.assertIn("`src/lib.rs`", md)
-        self.assertNotIn("All files", md)
-        self.assertNotIn("`src/utils.rs`", md)
+        self.assertIn("**Lines:** `80.00%` (`48/60`)", md)
+        self.assertIn("<details>", md)
+        self.assertIn("<summary>Changed files (6 files)</summary>", md)
+        self.assertIn("| Changed File | Coverage | Lines |", md)
+        self.assertIn("</details>", md)
 
     def test_format_report_summary_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,7 +233,8 @@ end_of_record
             cov = coverage_report.parse_lcov(lcov_file, workspace="/repo")
 
         md = coverage_report.format_report(cov, None, comment_files="summary")
-        self.assertIn("| **Lines** | 71.43% | 5 / 7 |", md)
+        self.assertIn("**Lines:** `71.43%` (`5/7`)", md)
+        self.assertIn("_See the Job Summary for the full report._", md)
         self.assertNotIn("`src/lib.rs`", md)
 
     def test_format_report_no_instrumented_changed_files(self) -> None:
@@ -225,9 +245,13 @@ end_of_record
 
         changed = [{"filename": "README.md", "status": "modified", "patch": ""}]
         md = coverage_report.format_report(
-            cov, None, changed_files=changed, comment_files="changed-only"
+            cov, None, changed_files=changed, comment_files="changed"
         )
-        self.assertIn("_No instrumented files were modified in this PR._", md)
+        self.assertIn(
+            "_No instrumented files were modified in this PR. "
+            "See the Job Summary for the full report._",
+            md,
+        )
 
     def test_format_report_target_label_and_new_removed_files(self) -> None:
         cov = coverage_report._summarize_files(
@@ -272,10 +296,10 @@ end_of_record
             baseline,
             changed_files=changed,
             target_label="rust",
-            comment_files="changed-only",
+            comment_files="changed",
         )
         self.assertIn("### Code Coverage (rust)", md)
-        self.assertIn("| `src/new.rs` | - | 90.00% (9/10) | new |", md)
+        self.assertIn("| `src/new.rs` | - | 90.00% | new |", md)
         self.assertIn("| `src/old.rs` | 80.00% | - | removed |", md)
 
     def test_cmd_report_writes_baseline_and_outputs(self) -> None:

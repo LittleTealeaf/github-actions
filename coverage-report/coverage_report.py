@@ -368,7 +368,7 @@ def fmt_pct(pct: float | None) -> str:
 def fmt_pct_with_counts(hit: int, found: int) -> str:
     if found <= 0:
         return "-"
-    return f"{(hit / found) * 100.0:.2f}% ({hit}/{found})"
+    return f"{(hit / found) * 100.0:.2f}% ({hit:,}/{found:,})"
 
 
 def fmt_delta_pp(current: float | None, base: float | None, *, threshold: float = 0.1) -> str:
@@ -382,6 +382,21 @@ def fmt_delta_pp(current: float | None, base: float | None, *, threshold: float 
     if diff <= -threshold:
         return f"🔴 {diff:+.2f}%"
     return f"{diff:+.2f}%"
+
+
+def _fmt_headline_delta(
+    current: float | None, base: float | None, *, threshold: float = 0.1
+) -> str:
+    if current is None or base is None:
+        return ""
+    diff = current - base
+    if abs(diff) < 0.005:
+        return "`0.00%`"
+    if diff >= threshold:
+        return f"🟢 `{diff:+.2f}%`"
+    if diff <= -threshold:
+        return f"🔴 `{diff:+.2f}%`"
+    return f"`{diff:+.2f}%`"
 
 
 def _build_file_row(
@@ -399,15 +414,12 @@ def _build_file_row(
             b_pct = _pct(int(base_info["lines_hit"]), int(base_info["lines_found"]))
             h_pct = _pct(int(head_info["lines_hit"]), int(head_info["lines_found"]))
             base_cell = fmt_pct(b_pct)
-            pr_cell = fmt_pct_with_counts(
-                int(head_info["lines_hit"]), int(head_info["lines_found"])
-            )
+            pr_cell = fmt_pct(h_pct)
             delta_cell = fmt_delta_pp(h_pct, b_pct, threshold=threshold)
         elif head_info is not None:
+            h_pct = _pct(int(head_info["lines_hit"]), int(head_info["lines_found"]))
             base_cell = "-"
-            pr_cell = fmt_pct_with_counts(
-                int(head_info["lines_hit"]), int(head_info["lines_found"])
-            )
+            pr_cell = fmt_pct(h_pct)
             delta_cell = "new"
         else:
             assert base_info is not None
@@ -430,7 +442,7 @@ def _build_file_row(
         h_hit = int(head_info["lines_hit"])
         h_found = int(head_info["lines_found"])
         cov_cell = fmt_pct(_pct(h_hit, h_found))
-        lines_cell = f"{h_hit} / {h_found}"
+        lines_cell = f"{h_hit:,} / {h_found:,}"
         if show_patch:
             if patch_info is not None and patch_info["lines_found"] > 0:
                 patch_cell = fmt_pct_with_counts(
@@ -453,12 +465,14 @@ def format_report(
     baseline_source: str = "none",
     comment_files: str = "changed",
     threshold: float = 0.1,
-    collapse_threshold: int = 10,
+    collapse_threshold: int = 5,
     max_chars: int = 60000,
 ) -> str:
-    """Format a standardized markdown coverage report for PR comments."""
+    """Format a minimal, changed-files-first markdown coverage report for PR comments."""
     mode = comment_files.strip().lower() or "changed"
-    if mode not in ("changed", "changed-only", "all", "summary"):
+    if mode == "changed-only":
+        mode = "changed"
+    if mode not in ("changed", "all", "summary"):
         mode = "changed"
 
     heading = f"### Code Coverage ({target_label})" if target_label else "### Code Coverage"
@@ -484,105 +498,47 @@ def format_report(
                 changed_names.append(fn)
         changed_names.sort()
 
-    # Metadata line
-    meta_parts: list[str] = []
+    # Single-line headline metrics
+    h_hit = int(coverage["lines_hit"])
+    h_found = int(coverage["lines_found"])
+    h_pct = _pct(h_hit, h_found)
+    counts_str = f"`{h_hit:,}/{h_found:,}`"
+
     if has_baseline and baseline is not None:
+        b_hit = int(baseline.get("lines_hit", 0))
+        b_found = int(baseline.get("lines_found", 0))
+        b_pct = _pct(b_hit, b_found)
         short_sha = str(baseline.get("sha") or "")[:7]
-        base_label = f"`{base_ref}` (`{short_sha}`)" if short_sha else f"`{base_ref}`"
-        meta_parts.append(f"Base: {base_label}")
-        if baseline_source and baseline_source != "none":
-            meta_parts.append(f"Source: {baseline_source}")
-    if changed_files is not None:
-        meta_parts.append(
-            f"{len(changed_names)} changed instrumented file{'s' if len(changed_names) != 1 else ''}"
-        )
+        base_label = f"`{base_ref}` `{short_sha}`" if short_sha else f"`{base_ref}`"
+        delta_str = _fmt_headline_delta(h_pct, b_pct, threshold=threshold)
+        if delta_str:
+            headline = f"**Lines:** `{fmt_pct(h_pct)}` ({delta_str} vs {base_label}, {counts_str})"
+        else:
+            headline = f"**Lines:** `{fmt_pct(h_pct)}` ({counts_str})"
     else:
-        meta_parts.append(f"{len(head_files)} file{'s' if len(head_files) != 1 else ''}")
+        headline = f"**Lines:** `{fmt_pct(h_pct)}` ({counts_str})"
 
-    if meta_parts:
-        lines.append(" · ".join(meta_parts))
-        lines.append("")
-
-    # Overall summary table
-    metrics: list[tuple[str, int, int, int, int]] = [
-        (
-            "**Lines**",
-            int(coverage["lines_hit"]),
-            int(coverage["lines_found"]),
-            int(baseline.get("lines_hit", 0)) if has_baseline and baseline else 0,
-            int(baseline.get("lines_found", 0)) if has_baseline and baseline else 0,
-        )
-    ]
-    if coverage["functions_found"] > 0 or (
-        has_baseline and baseline and int(baseline.get("functions_found", 0)) > 0
-    ):
-        metrics.append(
-            (
-                "**Functions**",
-                int(coverage["functions_hit"]),
-                int(coverage["functions_found"]),
-                int(baseline.get("functions_hit", 0)) if has_baseline and baseline else 0,
-                int(baseline.get("functions_found", 0)) if has_baseline and baseline else 0,
-            )
-        )
-    if coverage["branches_found"] > 0 or (
-        has_baseline and baseline and int(baseline.get("branches_found", 0)) > 0
-    ):
-        metrics.append(
-            (
-                "**Branches**",
-                int(coverage["branches_hit"]),
-                int(coverage["branches_found"]),
-                int(baseline.get("branches_hit", 0)) if has_baseline and baseline else 0,
-                int(baseline.get("branches_found", 0)) if has_baseline and baseline else 0,
-            )
+    if has_patch:
+        headline += (
+            f" · **Patch:** `{fmt_pct(patch_summary['line_pct'])}` "
+            f"(`{patch_summary['lines_hit']:,}/{patch_summary['lines_found']:,}` changed lines)"
         )
 
-    if has_baseline:
-        lines.append("| Metric | Base | PR | Delta |")
-        lines.append("| :--- | ---: | ---: | ---: |")
-        for label, h_hit, h_found, b_hit, b_found in metrics:
-            b_pct = _pct(b_hit, b_found)
-            h_pct = _pct(h_hit, h_found)
-            lines.append(
-                f"| {label} | {fmt_pct_with_counts(b_hit, b_found)} | "
-                f"{fmt_pct_with_counts(h_hit, h_found)} | "
-                f"{fmt_delta_pp(h_pct, b_pct, threshold=threshold)} |"
-            )
-        if has_patch:
-            lines.append(
-                f"| **Patch (changed lines)** | - | "
-                f"{fmt_pct_with_counts(patch_summary['lines_hit'], patch_summary['lines_found'])} | - |"
-            )
-    else:
-        lines.append("| Metric | Coverage | Hit / Found |")
-        lines.append("| :--- | ---: | ---: |")
-        for label, h_hit, h_found, _, _ in metrics:
-            lines.append(
-                f"| {label} | {fmt_pct(_pct(h_hit, h_found))} | {h_hit} / {h_found} |"
-            )
-        if has_patch:
-            lines.append(
-                f"| **Patch (changed lines)** | {fmt_pct(patch_summary['line_pct'])} | "
-                f"{patch_summary['lines_hit']} / {patch_summary['lines_found']} |"
-            )
+    lines.append(headline)
 
     if mode == "summary":
+        lines.extend(["", "_See the Job Summary for the full report._"])
         return "\n".join(lines) + "\n"
 
     def append_file_table(
         filenames: list[str],
         *,
+        first_col: str,
         show_patch: bool,
-        section_title: str | None,
         collapsible: bool,
         summary_text: str,
     ) -> None:
-        if section_title:
-            lines.extend(["", f"#### {section_title}", ""])
-        else:
-            lines.append("")
-
+        lines.append("")
         if collapsible:
             lines.append("<details>")
             lines.append(f"<summary>{summary_text}</summary>")
@@ -590,17 +546,17 @@ def format_report(
 
         if has_baseline:
             if show_patch:
-                lines.append("| File | Base | PR | Delta | Patch |")
+                lines.append(f"| {first_col} | Base | PR | Delta | Patch |")
                 lines.append("| :--- | ---: | ---: | ---: | ---: |")
             else:
-                lines.append("| File | Base | PR | Delta |")
+                lines.append(f"| {first_col} | Base | PR | Delta |")
                 lines.append("| :--- | ---: | ---: | ---: |")
         else:
             if show_patch:
-                lines.append("| File | Coverage | Lines | Patch |")
+                lines.append(f"| {first_col} | Coverage | Lines | Patch |")
                 lines.append("| :--- | ---: | ---: | ---: |")
             else:
-                lines.append("| File | Coverage | Lines |")
+                lines.append(f"| {first_col} | Coverage | Lines |")
                 lines.append("| :--- | ---: | ---: |")
 
         truncated = False
@@ -631,35 +587,43 @@ def format_report(
         set(head_files.keys()) | (set(base_files.keys()) if has_baseline else set())
     )
 
-    if mode in ("changed", "changed-only") and changed_files is not None:
+    if mode == "changed" and changed_files is not None:
         if changed_names:
             collapse_changed = len(changed_names) > collapse_threshold
             append_file_table(
                 changed_names,
+                first_col="Changed File",
                 show_patch=has_patch,
-                section_title=None if collapse_changed else "Changed Files",
                 collapsible=collapse_changed,
                 summary_text=f"Changed files ({len(changed_names)} files)",
             )
+            total_count = len(all_names)
+            if total_count > len(changed_names):
+                lines.extend(
+                    [
+                        "",
+                        f"_Showing {len(changed_names)} changed instrumented "
+                        f"file{'s' if len(changed_names) != 1 else ''} out of {total_count} total. "
+                        "See the Job Summary for the full report._",
+                    ]
+                )
+            else:
+                lines.extend(["", "_See the Job Summary for the full report._"])
         else:
-            lines.extend(["", "_No instrumented files were modified in this PR._"])
-
-        if mode == "changed" and len(all_names) > len(changed_names):
-            append_file_table(
-                all_names,
-                show_patch=False,
-                section_title=None,
-                collapsible=True,
-                summary_text=f"All files ({len(all_names)} files)",
+            lines.extend(
+                [
+                    "",
+                    "_No instrumented files were modified in this PR. "
+                    "See the Job Summary for the full report._",
+                ]
             )
     else:
-        # Either mode == 'all' or changed_files is unavailable
         if all_names:
-            collapse_all = len(all_names) > min(collapse_threshold, 5)
+            collapse_all = len(all_names) > collapse_threshold
             append_file_table(
                 all_names,
+                first_col="File",
                 show_patch=False,
-                section_title=None,
                 collapsible=collapse_all,
                 summary_text=f"Per-file coverage ({len(all_names)} files)",
             )

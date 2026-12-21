@@ -58,7 +58,7 @@ jobs:
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
           comment-on-pr: 'true'
-          comment-files: 'changed' # 'changed' (default), 'changed-only', 'all', or 'summary'
+          comment-files: 'changed' # 'changed' (default), 'all', or 'summary'
 ```
 
 ### `cargo-doc-pages`
@@ -238,7 +238,7 @@ jobs:
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
           comment-on-pr: 'true'
-          comment-files: 'changed' # 'changed' (default), 'changed-only', 'all', or 'summary'
+          comment-files: 'changed' # 'changed' (default), 'all', or 'summary'
 ```
 
 ### `release-please`

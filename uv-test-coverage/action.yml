@@ -60,7 +60,7 @@ inputs:
     required: false
     default: '<!-- uv-test-coverage -->'
   comment-files:
-    description: 'Which files to include in the PR comment: changed (changed files + collapsible all files), changed-only (changed files only), all (all files), or summary (totals only)'
+    description: 'Which files to include in the PR comment: changed (changed files only, auto-collapsed when > 5), all (all files, auto-collapsed when > 5), or summary (headline only)'
     required: false
     default: 'changed'
   target-label:
