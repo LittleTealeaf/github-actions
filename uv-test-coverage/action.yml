@@ -39,16 +39,117 @@ inputs:
     description: 'Whether to write coverage summary to GitHub step summary'
     required: false
     default: 'true'
+  default-branch:
+    description: 'Default branch name used as fallback base ref when github.base_ref is unset (defaults to repository default branch or main)'
+    required: false
+    default: ''
+  cache-prefix:
+    description: 'Cache key prefix for saving/restoring baseline coverage'
+    required: false
+    default: 'uv-test-coverage'
+  cache-baseline:
+    description: 'Whether to restore and save baseline coverage using actions/cache'
+    required: false
+    default: 'true'
+  comment-on-pr:
+    description: 'Whether to post or update a sticky coverage comment on pull requests (requires pull-requests: write)'
+    required: false
+    default: 'true'
+  comment-marker:
+    description: 'HTML comment marker used to identify and update the sticky PR comment'
+    required: false
+    default: '<!-- uv-test-coverage -->'
+  comment-files:
+    description: 'Which files to include in the PR comment: changed (changed files only, auto-collapsed when > 5), all (all files, auto-collapsed when > 5), or summary (headline only)'
+    required: false
+    default: 'changed'
+  target-label:
+    description: 'Optional label shown in the PR comment heading (e.g. python-3.12)'
+    required: false
+    default: ''
+  threshold:
+    description: 'Percentage-point delta threshold for marking coverage as improved or regressed'
+    required: false
+    default: '0.1'
+  token:
+    description: 'GitHub token used to fetch PR changed files and comment on PRs'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  line-coverage:
+    description: 'Overall line coverage percentage (e.g. 87.50)'
+    value: ${{ steps.report.outputs.line_coverage }}
+  lines-hit:
+    description: 'Total covered lines'
+    value: ${{ steps.report.outputs.lines_hit }}
+  lines-found:
+    description: 'Total instrumented lines'
+    value: ${{ steps.report.outputs.lines_found }}
+  branch-coverage:
+    description: 'Overall branch coverage percentage (empty if unavailable)'
+    value: ${{ steps.report.outputs.branch_coverage }}
+  function-coverage:
+    description: 'Overall function coverage percentage (empty if unavailable)'
+    value: ${{ steps.report.outputs.function_coverage }}
+  baseline-source:
+    description: 'Where the PR baseline came from (cache or none)'
+    value: ${{ steps.report.outputs.baseline_source }}
 
 runs:
   using: 'composite'
   steps:
+    - name: Resolve Branch Metadata
+      id: meta
+      shell: bash
+      env:
+        INPUT_DEFAULT_BRANCH: ${{ inputs.default-branch }}
+        REPO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        EVENT_NAME: ${{ github.event_name }}
+        GITHUB_REF: ${{ github.ref }}
+        GITHUB_BASE_REF: ${{ github.base_ref }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        DEFAULT_BRANCH="${INPUT_DEFAULT_BRANCH:-${REPO_DEFAULT_BRANCH:-main}}"
+        BASE_REF="${GITHUB_BASE_REF:-$DEFAULT_BRANCH}"
+        IS_BRANCH_PUSH="false"
+        if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF" == refs/heads/* ]]; then
+          IS_BRANCH_PUSH="true"
+        fi
+        {
+          echo "default_branch=$DEFAULT_BRANCH"
+          echo "base_ref=$BASE_REF"
+          echo "base_sha=$PR_BASE_SHA"
+          echo "is_branch_push=$IS_BRANCH_PUSH"
+        } >> "$GITHUB_OUTPUT"
+
     - name: Setup uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         version: ${{ inputs.uv-version }}
         python-version: ${{ inputs.python-version }}
         enable-cache: true
+
+    - name: Restore Baseline Cache
+      if: inputs.cache-baseline == 'true' && github.event_name == 'pull_request'
+      id: restore_cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-uv-test-coverage/baseline.json
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.base_ref }}-${{ steps.meta.outputs.base_sha }}
+        restore-keys: |
+          ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.base_ref }}-
+
+    - name: Check Baseline Cache
+      id: check_baseline
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: |
+        if [ -f ".ci-uv-test-coverage/baseline.json" ]; then
+          echo "source=cache" >> "$GITHUB_OUTPUT"
+        else
+          echo "source=none" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Run Tests with Coverage
       shell: bash
@@ -114,3 +215,129 @@ runs:
       uses: livewing/lcov-job-summary@f61677de6678fb6f860c8d1d35c5b4540b64b1d3 # v1.3.0
       with:
         lcov: ${{ inputs.working-directory }}/lcov_formatted.info
+
+    - name: Fetch PR Changed Files
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' && inputs.comment-files != 'summary' && inputs.comment-files != 'all'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        OUT_PATH: .ci-uv-test-coverage/changed_files.json
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const { owner, repo } = context.repo;
+          const pull_number = context.payload.pull_request.number;
+          try {
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+            const compact = files.map((f) => ({
+              filename: f.filename,
+              status: f.status,
+              patch: f.patch || '',
+            }));
+            fs.mkdirSync(path.dirname(process.env.OUT_PATH), { recursive: true });
+            fs.writeFileSync(process.env.OUT_PATH, JSON.stringify(compact), 'utf8');
+          } catch (err) {
+            core.warning(`Unable to fetch PR changed files: ${err && err.message ? err.message : err}`);
+          }
+
+    - name: Generate Coverage Report
+      id: report
+      shell: bash
+      env:
+        WORK_DIR: ${{ inputs.working-directory }}
+        OUTPUT_PATH: ${{ inputs.output-path }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMIT_SHA: ${{ github.sha }}
+        BRANCH_NAME: ${{ github.ref_name }}
+        BASE_REF: ${{ steps.meta.outputs.base_ref }}
+        BASELINE_SOURCE: ${{ steps.check_baseline.outputs.source || 'none' }}
+        TARGET_LABEL: ${{ inputs.target-label }}
+        COMMENT_MARKER: ${{ inputs.comment-marker }}
+        COMMENT_FILES: ${{ inputs.comment-files }}
+        THRESHOLD: ${{ inputs.threshold }}
+      run: |
+        set -euo pipefail
+        LCOV_FILE="$WORK_DIR/$OUTPUT_PATH"
+        CHANGED_ARG=""
+        if [ -f ".ci-uv-test-coverage/changed_files.json" ]; then
+          CHANGED_ARG=".ci-uv-test-coverage/changed_files.json"
+        fi
+        python3 "${{ github.action_path }}/../coverage-report/coverage_report.py" report \
+          --lcov "$LCOV_FILE" \
+          --working-dir "$WORK_DIR" \
+          --state-dir ".ci-uv-test-coverage" \
+          --changed-files "$CHANGED_ARG" \
+          --event-name "$EVENT_NAME" \
+          --sha "$COMMIT_SHA" \
+          --branch "$BRANCH_NAME" \
+          --base-ref "$BASE_REF" \
+          --baseline-source "$BASELINE_SOURCE" \
+          --target-label "$TARGET_LABEL" \
+          --comment-marker "$COMMENT_MARKER" \
+          --comment-files "$COMMENT_FILES" \
+          --threshold "$THRESHOLD"
+
+    - name: Save Baseline Cache
+      if: inputs.cache-baseline == 'true' && steps.meta.outputs.is_branch_push == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ci-uv-test-coverage/baseline.json
+        key: ${{ inputs.cache-prefix }}-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}-${{ github.sha }}
+
+    - name: Comment Coverage on PR
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        COMMENT_MARKER: ${{ inputs.comment-marker }}
+        COMMENT_PATH: .ci-uv-test-coverage/comment.md
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const fs = require('fs');
+          const marker = process.env.COMMENT_MARKER;
+          const body = fs.readFileSync(process.env.COMMENT_PATH, 'utf8').trim();
+          const { owner, repo } = context.repo;
+          const issue_number = context.payload.pull_request.number;
+
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => typeof c.body === 'string' && c.body.includes(marker)
+            );
+            if (existing) {
+              if (existing.body.trim() !== body) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existing.id,
+                  body,
+                });
+              }
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
+          } catch (err) {
+            if (err && err.status === 403) {
+              core.warning(
+                'Unable to post coverage comment due to insufficient permissions (e.g. fork PR).'
+              );
+            } else {
+              throw err;
+            }
+          }
