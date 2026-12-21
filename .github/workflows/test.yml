@@ -37,19 +37,27 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Run Coverage Report Unit Tests
+        run: python3 -m unittest -v coverage-report/test_coverage_report.py
+
       - name: Run Cargo Test Coverage Action
+        id: cargo_cov
         uses: ./cargo-test-coverage
         with:
           setup-rust: 'true'
           use-nextest: 'true'
           working-directory: fixtures/sample-crate
           upload-artifact: 'false'
+          cache-baseline: 'false'
+          comment-on-pr: 'false'
           summary: 'true'
 
       - name: Verify LCOV outputs
         run: |
           test -f fixtures/sample-crate/lcov.info
           test -f fixtures/sample-crate/lcov_formatted.info
+          test -n "${{ steps.cargo_cov.outputs.line-coverage }}"
+          test "${{ steps.cargo_cov.outputs.lines-found }}" -gt 0
 
   test-cargo-doc-pages:
     name: Test Cargo Doc Pages
@@ -79,16 +87,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run UV Test Coverage Action
+        id: uv_cov
         uses: ./uv-test-coverage
         with:
           working-directory: fixtures/sample-python
           upload-artifact: 'false'
+          cache-baseline: 'false'
+          comment-on-pr: 'false'
           summary: 'true'
 
       - name: Verify LCOV outputs
         run: |
           test -f fixtures/sample-python/lcov.info
           test -f fixtures/sample-python/lcov_formatted.info
+          test -n "${{ steps.uv_cov.outputs.line-coverage }}"
+          test "${{ steps.uv_cov.outputs.lines-found }}" -gt 0
 
   test-binary-size:
     name: Test Binary Size

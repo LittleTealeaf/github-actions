@@ -29,12 +29,17 @@ jobs:
 ```
 
 ### `cargo-test-coverage`
-Runs `cargo llvm-cov test` (or `cargo llvm-cov nextest`), exports an LCOV coverage report, uploads the coverage artifact, and writes a coverage summary to the GitHub Actions Job Summary. Supports specifying packages, workspaces, features, line-coverage thresholds, and optional built-in Rust toolchain setup.
+Runs `cargo llvm-cov test` (or `cargo llvm-cov nextest`), exports an LCOV coverage report, uploads the coverage artifact, writes a coverage summary to the GitHub Actions Job Summary, caches branch baselines via `actions/cache`, and posts or updates a sticky PR coverage comment highlighting changed files and patch coverage. Supports specifying packages, workspaces, features, line-coverage thresholds, and optional built-in Rust toolchain setup.
+
+> **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
 ```yaml
 jobs:
   test-coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Run Cargo Test Coverage
@@ -52,6 +57,8 @@ jobs:
           output-path: 'lcov.info'
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
+          comment-on-pr: 'true'
+          comment-files: 'changed' # 'changed' (default), 'changed-only', 'all', or 'summary'
 ```
 
 ### `cargo-doc-pages`
@@ -207,12 +214,17 @@ jobs:
 ```
 
 ### `uv-test-coverage`
-Runs pytest with code coverage via `uv`, exports an LCOV coverage report, uploads the coverage artifact, and writes a coverage summary to the GitHub Actions Job Summary.
+Runs pytest with code coverage via `uv`, exports an LCOV coverage report, uploads the coverage artifact, writes a coverage summary to the GitHub Actions Job Summary, caches branch baselines via `actions/cache`, and posts or updates a sticky PR coverage comment highlighting changed files and patch coverage.
+
+> **Note**: When `comment-on-pr` is enabled (default `true`), the job requires `pull-requests: write`.
 
 ```yaml
 jobs:
   test-coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - name: Run UV Test Coverage
@@ -225,6 +237,8 @@ jobs:
           output-path: 'lcov.info'
           artifact-name: 'lcov' # set to '' to disable upload
           summary: 'true'
+          comment-on-pr: 'true'
+          comment-files: 'changed' # 'changed' (default), 'changed-only', 'all', or 'summary'
 ```
 
 ### `release-please`
