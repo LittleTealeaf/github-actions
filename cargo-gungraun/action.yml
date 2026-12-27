@@ -148,7 +148,7 @@ runs:
 
     - name: Setup Gungraun & Valgrind
       if: inputs.setup-gungraun == 'true'
-      uses: gungraun/setup-gungraun@62591572561bb2f4ed2ae300b8a8bea99ea8ddaf # v1.1.3
+      uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b # v1.1.4
       with:
         runner-version: ${{ steps.meta.outputs.runner_version }}
         github-token: ${{ inputs.token }}
